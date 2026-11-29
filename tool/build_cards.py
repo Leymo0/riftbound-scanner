@@ -1,6 +1,6 @@
 """Builds assets/cards.json from the Riftbound-Database repo's cards.js.
-Usage: python3 tool/build_cards.py path/to/Riftbound-Database/cards.js
-Row format: [paCode, name, set, number, printedTotal, variant, rarity, type, domains, priceUSD, foil, id, champ]"""
+Usage: python3 tool/build_cards.py path/to/Riftbound-Database/cards.js [riftbound-tools cards.json]
+Row format: [paCode, name, set, number, printedTotal, variant, rarity, type, domains, priceUSD, foil, id, champ, cost, might, banned]  (cost/might -1 = unknown)"""
 import json
 import pathlib
 import re
@@ -8,6 +8,18 @@ import sys
 
 src = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
 cards = json.loads(re.search(r"window\.RB_CARDS=(\[.*?\]);", src, re.S).group(1))
+
+# Optional cost / might from the riftbound-tools package (MIT), matched by name.
+stats = {}
+if len(sys.argv) > 2:
+    def key(n):
+        return re.sub(r"[^a-z0-9]", "", n.lower().replace(" - ", ", "))
+    for t in json.loads(pathlib.Path(sys.argv[2]).read_text(encoding="utf-8")):
+        cost = t.get("cost") if t.get("cost") is not None else t.get("energy")
+        stats.setdefault(key(t["name"]), (cost, t.get("might")))
+else:
+    def key(n):
+        return n
 
 TOT = {"OGN": "298", "SFD": "221", "UNL": "219", "VEN": "166", "RAD": "167", "OGS": "024"}
 BYTOT = {v: k for k, v in TOT.items()}
@@ -42,7 +54,9 @@ for c in cards:
     price = c.get("price")
     rows.append([code or "", c["name"].replace(" - ", ", "), st, num, total, var or "", c["rarity"], typ,
                  "/".join(c["domains"]), price if price is not None else -1, 1 if c.get("foil") else 0, c["id"],
-                 1 if c.get("champ") else 0])
+                 1 if c.get("champ") else 0,
+                 *[(-1 if v is None else v) for v in stats.get(key(c["name"]), (None, None))],
+                 1 if c.get("ban") == "std" else 0])
 
 out = pathlib.Path(__file__).resolve().parent.parent / "assets" / "cards.json"
 out.parent.mkdir(exist_ok=True)
