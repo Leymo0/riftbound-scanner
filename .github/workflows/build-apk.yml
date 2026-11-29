@@ -3,6 +3,14 @@ name: Build APK
 on:
   push:
   workflow_dispatch:
+    inputs:
+      release:
+        description: "Publish this build as a public release"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -30,15 +38,41 @@ jobs:
       - name: Generate Android project
         run: flutter create --platforms=android --org com.leymo --project-name riftbound_scanner .
 
+      - name: Signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/riftbound.jks"
+            echo "RB_KEYSTORE=$RUNNER_TEMP/riftbound.jks" >> "$GITHUB_ENV"
+          else
+            echo "::warning::No KEYSTORE_B64 secret - using a throwaway key (won't install over older builds)"
+          fi
+
       - name: Patch Android settings
         run: python3 tool/patch_android.py
 
       - name: Build APK
+        env:
+          RB_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
         run: |
           flutter pub get
           flutter build apk --release
+          cp build/app/outputs/flutter-apk/app-release.apk riftbound-scanner.apk
 
       - uses: actions/upload-artifact@v4
         with:
           name: riftbound-scanner-apk
-          path: build/app/outputs/flutter-apk/app-release.apk
+          path: riftbound-scanner.apk
+
+      - name: Publish release
+        if: github.event_name == 'workflow_dispatch' && inputs.release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: Riftbound Scanner (build ${{ github.run_number }})
+          make_latest: true
+          files: riftbound-scanner.apk
+          body: |
+            Download **riftbound-scanner.apk** below and open it on your Android phone.
+            Allow "install unknown apps" for your browser or file manager if Android asks.
