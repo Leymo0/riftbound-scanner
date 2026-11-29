@@ -1,5 +1,6 @@
 """Run after `flutter create --platforms=android .` to finish the Android setup:
 camera + internet permissions, app name, minimum Android version, ML Kit shrink rules."""
+import os
 import pathlib
 import re
 
@@ -37,7 +38,30 @@ for name in ("build.gradle.kts", "build.gradle"):
     "-keep class com.google.mlkit.** { *; }\n"
 )
 
-# 4. The template's sample test refers to a widget this app doesn't have.
+# 4. Sign with the app's permanent key (from GitHub secrets) so new builds install over old ones.
+if os.environ.get("RB_KEYSTORE"):
+    for name in ("build.gradle.kts",):
+        f = app / name
+        if f.exists():
+            g = f.read_text()
+            block = (
+                "    signingConfigs {\n"
+                "        create(\"release\") {\n"
+                "            storeFile = file(System.getenv(\"RB_KEYSTORE\"))\n"
+                "            storePassword = System.getenv(\"RB_KEYSTORE_PASSWORD\")\n"
+                "            keyAlias = \"riftbound\"\n"
+                "            keyPassword = System.getenv(\"RB_KEYSTORE_PASSWORD\")\n"
+                "        }\n"
+                "    }\n\n"
+            )
+            if "signingConfigs {" not in g:
+                g = g.replace("    buildTypes {", block + "    buildTypes {", 1)
+            g = g.replace('signingConfig = signingConfigs.getByName("debug")',
+                          'signingConfig = signingConfigs.getByName("release")')
+            f.write_text(g)
+            print("Release signing configured")
+
+# 5. The template's sample test refers to a widget this app doesn't have.
 t = root / "test" / "widget_test.dart"
 if t.exists():
     t.unlink()
