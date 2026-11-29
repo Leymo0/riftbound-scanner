@@ -14,6 +14,8 @@ class RCard {
   final String rarity;
   final String type;
   final double price;
+  final bool champ; // champion unit
+  final List<String> domains; // empty = colourless
 
   const RCard({
     required this.code,
@@ -25,9 +27,17 @@ class RCard {
     required this.rarity,
     required this.type,
     required this.price,
+    this.champ = false,
+    this.domains = const [],
   });
 
   bool get isPromo => set == 'OPP' || set == 'PR' || set == 'JDG';
+
+  /// Same card regardless of printing (alt art, promo, signature...).
+  String get identity => norm(name);
+
+  /// First part of the name, e.g. "ahri" for "Ahri, Alluring".
+  String get champName => norm(name.split(',').first);
 
   /// Key used in the saved list: the code, or set + number when there is no code.
   String get key => code.isNotEmpty ? code : '$set $num';
@@ -95,6 +105,7 @@ class CardDb {
   final List<RCard> all = [];
   final Map<String, RCard> byCode = {};
   final Map<String, RCard> byKey = {};
+  final Map<String, List<RCard>> byIdentity = {};
   final List<_NameEntry> _names = [];
 
   static Future<CardDb> load() async {
@@ -113,6 +124,8 @@ class CardDb {
         rarity: row[6] as String,
         type: row[7] as String,
         price: (row[9] as num).toDouble(),
+        champ: row.length > 12 && row[12] == 1,
+        domains: (row[8] as String).split('/').where((d) => d.isNotEmpty).toList(),
       );
       db.all.add(c);
       if (c.code.isNotEmpty) {
@@ -123,12 +136,48 @@ class CardDb {
       final oldK = db.byKey[k];
       if (oldK == null || (oldK.isPromo && !c.isPromo)) db.byKey[k] = c;
       if (c.type == 'Token') continue;
+      db.byIdentity.putIfAbsent(c.identity, () => []).add(c);
       final n = norm(c.name);
       final e = names.putIfAbsent(n, () => _NameEntry(n, norm(c.name.split(',').first), []));
       e.cards.add(c);
     }
     db._names.addAll(names.values);
     return db;
+  }
+
+  /// Preferred printing for a card identity (standard art, main set, has a code).
+  RCard? best(String identity) {
+    final l = byIdentity[identity];
+    if (l == null || l.isEmpty) return null;
+    return _pick(l, '');
+  }
+
+  /// Name search for the "add a card" boxes. [types] limits card types (e.g. {'Legend'}).
+  List<RCard> search(String q, {Set<String>? types, int limit = 40}) {
+    final n = norm(q);
+    final out = <RCard>[];
+    final seen = <String>{};
+    void scan(bool Function(RCard) test) {
+      for (final c in all) {
+        if (out.length >= limit) return;
+        if (c.type == 'Token' || c.code.isEmpty) continue;
+        if (types != null && !types.contains(c.type)) continue;
+        if (seen.contains(c.key)) continue;
+        if (test(c)) {
+          seen.add(c.key);
+          out.add(c);
+        }
+      }
+    }
+
+    if (n.isEmpty) {
+      scan((c) => c.variant.isEmpty && !c.isPromo);
+    } else {
+      scan((c) => c.identity.startsWith(n) && c.variant.isEmpty && !c.isPromo);
+      scan((c) => c.identity.contains(n) && c.variant.isEmpty && !c.isPromo);
+      scan((c) => c.identity.contains(n) || c.key.toLowerCase().contains(q.trim().toLowerCase()));
+    }
+    return out;
   }
 
   RCard? _lookup(String set, String number, String suffix) {

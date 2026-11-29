@@ -1,0 +1,630 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter/foundation.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'cards.dart';
+import 'pacode.dart';
+
+String newId() => DateTime.now().microsecondsSinceEpoch.toRadixString(36);
+
+Map<String, int> _counts(dynamic j) =>
+    j == null ? <String, int>{} : (j as Map).map((k, v) => MapEntry(k as String, (v as num).toInt()));
+
+List<String> _strings(dynamic j) => j == null ? <String>[] : (j as List).map((e) => e as String).toList();
+
+int sumCounts(Map<String, int> m) => m.values.fold(0, (a, b) => a + b);
+
+void bump(Map<String, int> m, String key, int n) {
+  final v = (m[key] ?? 0) + n;
+  if (v <= 0) {
+    m.remove(key);
+  } else {
+    m[key] = v;
+  }
+}
+
+/* ---------------- bulks and decks ---------------- */
+
+class Bulk {
+  final String id;
+  String name;
+  final Map<String, int> cards; // printing key -> copies
+  Bulk(this.id, this.name, [Map<String, int>? c]) : cards = c ?? {};
+  int get total => sumCounts(cards);
+  Map<String, dynamic> toJson() => {'id': id, 'name': name, 'cards': cards};
+  factory Bulk.fromJson(Map<String, dynamic> j) => Bulk(j['id'] as String, j['name'] as String, _counts(j['cards']));
+}
+
+enum Slot { legend, main, battlefield, rune, side, neeko }
+
+const slotTitles = {
+  Slot.legend: 'Legend',
+  Slot.main: 'Main deck',
+  Slot.battlefield: 'Battlefields',
+  Slot.rune: 'Runes',
+  Slot.side: 'Sideboard',
+  Slot.neeko: 'Neeko legends',
+};
+
+class Deck {
+  final String id;
+  String name;
+  String? legend;
+  String? champion;
+  final Map<String, int> main;
+  final List<String> battlefields;
+  final Map<String, int> runes;
+  final Map<String, int> side;
+  final List<String> neeko; // extra legends (max 3)
+  final List<String> sources; // bulk ids, in priority order
+
+  Deck(this.id, this.name,
+      {this.legend,
+      this.champion,
+      Map<String, int>? main,
+      List<String>? battlefields,
+      Map<String, int>? runes,
+      Map<String, int>? side,
+      List<String>? neeko,
+      List<String>? sources})
+      : main = main ?? {},
+        battlefields = battlefields ?? [],
+        runes = runes ?? {},
+        side = side ?? {},
+        neeko = neeko ?? [],
+        sources = sources ?? [];
+
+  int get mainCount => sumCounts(main);
+  int get sideCount => sumCounts(side);
+  int get runeCount => sumCounts(runes);
+
+  /// All printing keys in the deck with their counts (champion is part of main).
+  Map<String, int> allCards() {
+    final m = <String, int>{};
+    if (legend != null) bump(m, legend!, 1);
+    main.forEach((k, v) => bump(m, k, v));
+    for (final b in battlefields) {
+      bump(m, b, 1);
+    }
+    runes.forEach((k, v) => bump(m, k, v));
+    side.forEach((k, v) => bump(m, k, v));
+    for (final n in neeko) {
+      bump(m, n, 1);
+    }
+    return m;
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'legend': legend,
+        'champion': champion,
+        'main': main,
+        'battlefields': battlefields,
+        'runes': runes,
+        'side': side,
+        'neeko': neeko,
+        'sources': sources,
+      };
+
+  factory Deck.fromJson(Map<String, dynamic> j) => Deck(j['id'] as String, j['name'] as String,
+      legend: j['legend'] as String?,
+      champion: j['champion'] as String?,
+      main: _counts(j['main']),
+      battlefields: _strings(j['battlefields']),
+      runes: _counts(j['runes']),
+      side: _counts(j['side']),
+      neeko: _strings(j['neeko']),
+      sources: _strings(j['sources']));
+}
+
+/* ---------------- analysis results ---------------- */
+
+class _Copy {
+  final String key;
+  final Set<String> decks = {};
+  _Copy(this.key);
+}
+
+/// How the copies of one printing inside one bulk are used.
+class Use {
+  int copies = 0;
+  int used = 0;
+  int shared = 0;
+  final Map<String, int> decks = {}; // deck id -> copies of this printing it uses
+}
+
+class DeckReport {
+  final Map<String, int> need = {}; // identity -> copies needed
+  final Map<String, int> alloc = {}; // identity -> copies found in source bulks
+  final Map<String, Set<String>> sharedWith = {}; // identity -> other deck ids sharing its copies
+  final Map<String, String> illegal = {}; // "slot|key" -> reason
+  final List<String> illegalReasons = []; // deck-level legality problems
+  final List<String> issues = []; // orange: incomplete etc.
+  int ownedMainLegend = 0;
+  int ownedSide = 0;
+
+  int missingOf(String identity) => (need[identity] ?? 0) - (alloc[identity] ?? 0);
+  int get missingTotal => need.keys.fold(0, (a, k) => a + missingOf(k));
+  bool get isIllegal => illegal.isNotEmpty || illegalReasons.isNotEmpty;
+  double get progress => (ownedMainLegend / 41).clamp(0.0, 1.0);
+  bool get isBlue => ownedMainLegend >= 41 && ownedSide >= 3;
+}
+
+class FillEvent {
+  final String deckName;
+  final String cardName;
+  FillEvent(this.deckName, this.cardName);
+}
+
+/* ---------------- rules ---------------- */
+
+const bannedNames = [
+  'Called Shot',
+  'Draven, Vanquisher',
+  'Fight or Flight',
+  'Scrapheap',
+  'Stealthy Pursuer',
+  'Riven, Broken Blade',
+  "Zhonya's Hourglass",
+  'Stellacorn Herder',
+  'Nocturne, Horrifying',
+  'Rhasa the Sunderer',
+  'Brynhir Thundersong',
+  'Dazzling Aurora',
+  'Baited Hook',
+  "The Arena's Greatest",
+  "Aspirant's Climb",
+  'The Dreaming Tree',
+  'Obelisk of Power',
+  "Reaver's Row",
+  "Emperor's Dais",
+  'Star Spring',
+];
+
+final Set<String> _banned = bannedNames.map(norm).toSet();
+
+/// Neeko (the unit) lets a deck bring up to 3 extra legends.
+bool isNeeko(RCard? c) => c != null && c.type == 'Unit' && c.champName == 'neeko';
+
+const _mainTypes = {'Unit', 'Spell', 'Gear'};
+
+/* ---------------- app state ---------------- */
+
+class AppState extends ChangeNotifier {
+  final CardDb db;
+  AppState(this.db);
+
+  final List<Bulk> bulks = [];
+  final List<Deck> decks = [];
+  final Map<String, Map<String, Use>> use = {}; // bulk id -> printing key -> use
+  final Map<String, DeckReport> reports = {};
+  String? scanBulk; // bulk the scan tray adds to
+
+  final StreamController<FillEvent> _fills = StreamController<FillEvent>.broadcast();
+  Stream<FillEvent> get fills => _fills.stream;
+
+  SharedPreferences? _prefs;
+
+  RCard? card(String key) => db.byKey[key];
+  String identityOf(String key) => db.byKey[key]?.identity ?? key.toLowerCase();
+  String nameOf(String key) => db.byKey[key]?.name ?? key;
+  Bulk? bulk(String id) {
+    for (final b in bulks) {
+      if (b.id == id) return b;
+    }
+    return null;
+  }
+
+  Deck? deck(String id) {
+    for (final d in decks) {
+      if (d.id == id) return d;
+    }
+    return null;
+  }
+
+  int get totalCards => bulks.fold(0, (a, b) => a + b.total);
+
+  /* ----- storage ----- */
+
+  Future<void> load() async {
+    _prefs = await SharedPreferences.getInstance();
+    final raw = _prefs!.getString('v2');
+    if (raw != null) {
+      try {
+        final j = jsonDecode(raw) as Map<String, dynamic>;
+        for (final b in (j['bulks'] as List? ?? [])) {
+          bulks.add(Bulk.fromJson(b as Map<String, dynamic>));
+        }
+        for (final d in (j['decks'] as List? ?? [])) {
+          decks.add(Deck.fromJson(d as Map<String, dynamic>));
+        }
+        scanBulk = j['scanBulk'] as String?;
+      } catch (_) {}
+    } else {
+      // first run of v2: bring over the v1 list
+      final old = _prefs!.getString('counts');
+      final b = Bulk(newId(), 'My bulk');
+      if (old != null) {
+        try {
+          b.cards.addAll(_counts(jsonDecode(old)));
+        } catch (_) {}
+      }
+      bulks.add(b);
+    }
+    if (bulks.isEmpty) bulks.add(Bulk(newId(), 'My bulk'));
+    if (scanBulk == null || bulk(scanBulk!) == null) scanBulk = bulks.first.id;
+    _recompute(false);
+    _save();
+  }
+
+  void _save() {
+    _prefs?.setString(
+        'v2',
+        jsonEncode({
+          'bulks': bulks.map((b) => b.toJson()).toList(),
+          'decks': decks.map((d) => d.toJson()).toList(),
+          'scanBulk': scanBulk,
+        }));
+  }
+
+  /// Call after any change. [announce] shows "Filled to ..." for newly covered cards.
+  void changed({bool announce = false}) {
+    _recompute(announce);
+    _save();
+    notifyListeners();
+  }
+
+  /* ----- bulk actions ----- */
+
+  Bulk addBulk(String name) {
+    final b = Bulk(newId(), name);
+    bulks.add(b);
+    changed();
+    return b;
+  }
+
+  void renameBulk(Bulk b, String name) {
+    b.name = name;
+    changed();
+  }
+
+  void deleteBulk(Bulk b) {
+    bulks.remove(b);
+    for (final d in decks) {
+      d.sources.remove(b.id);
+    }
+    if (bulks.isEmpty) bulks.add(Bulk(newId(), 'My bulk'));
+    if (scanBulk == b.id) scanBulk = bulks.first.id;
+    changed();
+  }
+
+  void addToBulk(Bulk b, Map<String, int> cards) {
+    cards.forEach((k, v) => bump(b.cards, k, v));
+    changed(announce: true);
+  }
+
+  void setCount(Bulk b, String key, int n) {
+    if (n <= 0) {
+      b.cards.remove(key);
+    } else {
+      b.cards[key] = n;
+    }
+    changed(announce: true);
+  }
+
+  /// Decks that would lose a copy if one copy of [key] were removed from [b].
+  List<Deck> decksHurtByRemoving(Bulk b, String key) {
+    final u = use[b.id]?[key];
+    if (u == null || u.used < u.copies) return [];
+    return u.decks.keys.map(deck).whereType<Deck>().toList();
+  }
+
+  /* ----- deck actions ----- */
+
+  void addDeck(Deck d) {
+    decks.add(d);
+    changed();
+  }
+
+  void deleteDeck(Deck d) {
+    decks.remove(d);
+    changed();
+  }
+
+  /* ----- codes ----- */
+
+  String deckCode(Deck d) {
+    final main = <String, int>{};
+    if (d.legend != null) bump(main, d.legend!, 1);
+    d.main.forEach((k, v) => bump(main, k, v));
+    for (final b in d.battlefields) {
+      bump(main, b, 1);
+    }
+    d.runes.forEach((k, v) => bump(main, k, v));
+    return encodeDeck(main, side: d.side, champion: d.champion, legends: d.neeko);
+  }
+
+  /// Builds a deck from a Piltover Archive code. Returns null and an error if it fails.
+  (Deck?, String?) deckFromCode(String code, String name) {
+    DeckCode dc;
+    try {
+      dc = decodeDeck(code);
+    } on FormatException catch (e) {
+      return (null, e.message);
+    } catch (_) {
+      return (null, 'That doesn\'t look like a Piltover Archive deck code');
+    }
+    final d = Deck(newId(), name);
+    final unknown = <String>[];
+    dc.main.forEach((code, n) {
+      final c = db.byCode[code];
+      if (c == null) {
+        unknown.add(code);
+        return;
+      }
+      for (var i = 0; i < n; i++) {
+        placeCard(d, c, Slot.main);
+      }
+    });
+    dc.side.forEach((code, n) {
+      final c = db.byCode[code];
+      if (c == null) {
+        unknown.add(code);
+        return;
+      }
+      bump(d.side, c.key, n);
+    });
+    for (final l in dc.legends) {
+      final c = db.byCode[l];
+      if (c != null && d.neeko.length < 3) d.neeko.add(c.key);
+    }
+    if (dc.champion != null) {
+      final c = db.byCode[dc.champion!];
+      if (c != null) {
+        d.champion = c.key;
+        if (!d.main.containsKey(c.key)) bump(d.main, c.key, 1);
+      }
+    }
+    return (d, unknown.isEmpty ? null : 'Unknown cards skipped: ${unknown.join(', ')}');
+  }
+
+  /// Puts a card where it belongs: legends, battlefields and runes go to their own slots;
+  /// everything else goes to [fallback] (main or sideboard). Returns the slot used, or null if full.
+  Slot? placeCard(Deck d, RCard c, Slot fallback) {
+    switch (c.type) {
+      case 'Legend':
+        if (d.legend == null) {
+          d.legend = c.key;
+          return Slot.legend;
+        }
+        if (hasNeeko(d) && d.neeko.length < 3) {
+          d.neeko.add(c.key);
+          return Slot.neeko;
+        }
+        return null;
+      case 'Battlefield':
+        d.battlefields.add(c.key);
+        return Slot.battlefield;
+      case 'Rune':
+        bump(d.runes, c.key, 1);
+        return Slot.rune;
+      default:
+        if (fallback == Slot.side) {
+          bump(d.side, c.key, 1);
+          return Slot.side;
+        }
+        bump(d.main, c.key, 1);
+        return Slot.main;
+    }
+  }
+
+  bool hasNeeko(Deck d) => d.main.keys.any((k) => isNeeko(card(k))) || d.side.keys.any((k) => isNeeko(card(k)));
+
+  /// Champion units in the main deck that can be the chosen champion.
+  List<String> championOptions(Deck d) {
+    final legendChamp = d.legend == null ? null : card(d.legend!)?.champName;
+    return d.main.keys.where((k) {
+      final c = card(k);
+      if (c == null || !c.champ || c.type != 'Unit') return false;
+      return legendChamp == null || c.champName == legendChamp;
+    }).toList();
+  }
+
+  /* ----- the engine ----- */
+
+  Map<String, int> _needs(Deck d) {
+    final m = <String, int>{};
+    d.allCards().forEach((k, v) => bump(m, identityOf(k), v));
+    return m;
+  }
+
+  void _recompute(bool announce) {
+    final before = {for (final d in decks) d.id: reports[d.id]};
+    use.clear();
+    reports.clear();
+
+    // every physical copy, grouped by bulk and card identity
+    final copies = <String, Map<String, List<_Copy>>>{};
+    for (final b in bulks) {
+      final m = <String, List<_Copy>>{};
+      final keys = b.cards.keys.toList()..sort();
+      for (final k in keys) {
+        final l = m.putIfAbsent(identityOf(k), () => []);
+        for (var i = 0; i < b.cards[k]!; i++) {
+          l.add(_Copy(k));
+        }
+      }
+      copies[b.id] = m;
+    }
+
+    // allocate: free copies first (in bulk order), then share copies other decks already use
+    for (final d in decks) {
+      final r = DeckReport();
+      reports[d.id] = r;
+      final srcs = d.sources.where((s) => copies.containsKey(s)).toList();
+      _needs(d).forEach((ident, n) {
+        r.need[ident] = n;
+        var got = 0;
+        for (var pass = 0; pass < 2 && got < n; pass++) {
+          for (final s in srcs) {
+            final list = copies[s]![ident];
+            if (list == null) continue;
+            for (final c in list) {
+              if (got >= n) break;
+              final ok = pass == 0 ? c.decks.isEmpty : !c.decks.contains(d.id);
+              if (ok) {
+                c.decks.add(d.id);
+                got++;
+              }
+            }
+            if (got >= n) break;
+          }
+        }
+        r.alloc[ident] = got;
+      });
+    }
+
+    // per-printing use, and who shares with whom
+    copies.forEach((bulkId, m) {
+      final u = <String, Use>{};
+      m.forEach((ident, list) {
+        for (final c in list) {
+          final x = u.putIfAbsent(c.key, () => Use());
+          x.copies++;
+          if (c.decks.isNotEmpty) x.used++;
+          if (c.decks.length >= 2) x.shared++;
+          for (final dk in c.decks) {
+            bump(x.decks, dk, 1);
+            if (c.decks.length >= 2) {
+              reports[dk]?.sharedWith.putIfAbsent(ident, () => <String>{}).addAll(c.decks.where((o) => o != dk));
+            }
+          }
+        }
+      });
+      use[bulkId] = u;
+    });
+
+    for (final d in decks) {
+      _check(d, reports[d.id]!);
+    }
+
+    if (announce) {
+      for (final d in decks) {
+        final old = before[d.id];
+        final now = reports[d.id]!;
+        if (old == null) continue;
+        for (final ident in now.need.keys) {
+          if (now.missingOf(ident) < old.missingOf(ident)) {
+            final c = db.best(ident);
+            _fills.add(FillEvent(d.name, c?.name ?? ident));
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  void _check(Deck d, DeckReport r) {
+    final legend = d.legend == null ? null : card(d.legend!);
+    final allowed = <String>{...?legend?.domains};
+    for (final n in d.neeko) {
+      allowed.addAll(card(n)?.domains ?? const []);
+    }
+
+    void entry(Slot slot, String key, Set<String> types) {
+      final c = card(key);
+      if (c == null) return;
+      String? why;
+      if (_banned.contains(c.identity)) {
+        why = 'Banned';
+      } else if (!types.contains(c.type)) {
+        why = 'Wrong slot';
+      } else if (legend != null && slot != Slot.legend && slot != Slot.neeko && c.domains.isNotEmpty &&
+          !c.domains.every(allowed.contains)) {
+        why = 'Off-domain';
+      }
+      if (why != null) r.illegal['${slot.name}|$key'] = why;
+    }
+
+    if (d.legend != null) entry(Slot.legend, d.legend!, {'Legend'});
+    for (final k in d.main.keys) {
+      entry(Slot.main, k, _mainTypes);
+    }
+    for (final k in d.side.keys) {
+      entry(Slot.side, k, _mainTypes);
+    }
+    for (final k in d.battlefields) {
+      entry(Slot.battlefield, k, {'Battlefield'});
+    }
+    for (final k in d.runes.keys) {
+      entry(Slot.rune, k, {'Rune'});
+    }
+    for (final k in d.neeko) {
+      entry(Slot.neeko, k, {'Legend'});
+    }
+
+    // max 3 copies of a card across main + sideboard
+    final copies = <String, int>{};
+    d.main.forEach((k, v) => bump(copies, identityOf(k), v));
+    d.side.forEach((k, v) => bump(copies, identityOf(k), v));
+    for (final m in [d.main, d.side]) {
+      for (final k in m.keys) {
+        if ((copies[identityOf(k)] ?? 0) > 3) {
+          r.illegal.putIfAbsent('${m == d.main ? 'main' : 'side'}|$k', () => 'Over 3 copies');
+        }
+      }
+    }
+
+    // battlefields must all be different
+    final seen = <String>{};
+    for (final k in d.battlefields) {
+      if (!seen.add(identityOf(k))) r.illegal.putIfAbsent('battlefield|$k', () => 'Duplicate');
+    }
+
+    if (d.sideCount > 10) r.illegalReasons.add('Sideboard has ${d.sideCount} cards (max 10)');
+    if (d.battlefields.length > 3) r.illegalReasons.add('More than 3 battlefields');
+    if (d.runeCount > 12) r.illegalReasons.add('More than 12 runes');
+    if (d.champion != null) {
+      final c = card(d.champion!);
+      if (!d.main.containsKey(d.champion)) {
+        r.illegalReasons.add('Chosen champion is not in the main deck');
+      } else if (c != null && legend != null && (c.champName != legend.champName || !c.champ)) {
+        r.illegalReasons.add('Chosen champion doesn\'t match the legend');
+      }
+    }
+
+    // orange issues
+    if (legend == null) r.issues.add('No legend');
+    if (d.mainCount < 40) r.issues.add('Main deck ${d.mainCount}/40');
+    if (d.battlefields.length < 3) r.issues.add('Battlefields ${d.battlefields.length}/3');
+    if (d.champion == null) r.issues.add('No chosen champion');
+    if (hasNeeko(d) && d.neeko.isEmpty) r.issues.add('Neeko legends not chosen');
+    if (d.sources.isEmpty) r.issues.add('No bulk chosen');
+    final miss = r.missingTotal;
+    if (miss > 0) r.issues.add('Missing $miss card${miss == 1 ? '' : 's'}');
+
+    // progress: owned copies of legend + main
+    final ml = <String, int>{};
+    if (d.legend != null) bump(ml, identityOf(d.legend!), 1);
+    d.main.forEach((k, v) => bump(ml, identityOf(k), v));
+    var owned = 0;
+    final left = Map<String, int>.of(r.alloc);
+    ml.forEach((ident, n) {
+      final got = (left[ident] ?? 0) < n ? (left[ident] ?? 0) : n;
+      owned += got;
+      left[ident] = (left[ident] ?? 0) - got;
+    });
+    r.ownedMainLegend = owned;
+    final sd = <String, int>{};
+    d.side.forEach((k, v) => bump(sd, identityOf(k), v));
+    var so = 0;
+    sd.forEach((ident, n) {
+      final l = left[ident] ?? 0;
+      so += l < n ? l : n;
+    });
+    r.ownedSide = so;
+  }
+}
