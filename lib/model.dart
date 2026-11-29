@@ -58,6 +58,13 @@ class Activity {
       Activity((j['t'] as num).toInt(), j['k'] as String, j['b'] as String, j['c'] as String, (j['n'] as num).toInt());
 }
 
+/// Cards read from pasted text (deck code or card list).
+class ImportResult {
+  final Map<String, int> cards = {}; // printing key -> copies
+  final List<String> unmatched = [];
+  bool fromCode = false;
+}
+
 /// What a bulk rescan found, by printing key.
 class BulkDiff {
   final Map<String, int> missing = {}; // in the bulk but not scanned
@@ -428,6 +435,101 @@ class AppState extends ChangeNotifier {
   void deleteDeck(Deck d) {
     decks.remove(d);
     changed();
+  }
+
+  /* ----- import ----- */
+
+  static final RegExp _codeInText = RegExp(r'\b([A-Z]{3})-((?:R|SP)?\d{1,3})([a-z*]?)\b');
+  static final RegExp _setNumber = RegExp(r'\(?\b(OGN|OGS|ARC|SFD|UNL|VEN|RAD)\b\)?.*?\b((?:R|SP)?\d{1,3})\s*/\s*\d{3}');
+
+  RCard? _byCode(String set, String num, String suffix) {
+    var n = num;
+    if (RegExp(r'^\d+$').hasMatch(n)) n = n.padLeft(3, '0');
+    if (n.startsWith('R') && n.length == 2) n = 'R0${n.substring(1)}';
+    return db.byCode['$set-$n$suffix'] ?? db.byCode['$set-$n'];
+  }
+
+  RCard? _byName(String raw) {
+    var name = raw
+        .replaceAll(RegExp(r'\[.*?\]|\(.*?\)'), ' ') // [Set] (SET)
+        .replaceAll(RegExp(r'\b\d{1,3}\s*/\s*\d{3}\b'), ' ') // 005/167
+        .replaceAll(RegExp(r'\b(foil|holo|near mint|nm|lp|mp|english|en)\b', caseSensitive: false), ' ')
+        .trim();
+    final exact = db.best(norm(name));
+    if (exact != null) return exact;
+    // "Name - Set Name" (TCGplayer): drop the last " - " part and retry
+    final dash = name.lastIndexOf(' - ');
+    if (dash > 0) {
+      final c = db.best(norm(name.substring(0, dash)));
+      if (c != null) return c;
+    }
+    final found = db.search(name, limit: 1);
+    return found.isEmpty ? null : found.first;
+  }
+
+  /// Reads a Piltover Archive code, a TCGplayer list or a plain card list.
+  ImportResult parseImport(String text) {
+    final r = ImportResult();
+    final t = text.trim();
+    if (t.isEmpty) return r;
+    // A deck/collection code: one token of base32 letters.
+    if (RegExp(r'^[A-Z2-7]{8,}$').hasMatch(t.replaceAll(RegExp(r'\s'), ''))) {
+      try {
+        final dc = decodeDeck(t);
+        r.fromCode = true;
+        void add(String code, int n) {
+          final c = db.byCode[code];
+          if (c == null) {
+            r.unmatched.add(code);
+          } else {
+            bump(r.cards, c.key, n);
+          }
+        }
+        dc.main.forEach(add);
+        dc.side.forEach(add);
+        for (final l in dc.legends) {
+          add(l, 1);
+        }
+        return r;
+      } catch (_) {
+        // not a code after all: fall through to list parsing
+      }
+    }
+    for (var line in t.split(RegExp(r'[\r\n]+'))) {
+      line = line.trim();
+      if (line.isEmpty || line.startsWith('#') || line.startsWith('//')) continue;
+      if (RegExp(r'^(main|sideboard|side ?board|side|legends?|battlefields?|runes?|champions?|chosen champion|deck|total)( deck| cards)?\s*(:|\(\d+\))?\s*:?$',
+              caseSensitive: false)
+          .hasMatch(line)) {
+        continue; // section headers
+      }
+      var qty = 1;
+      var rest = line;
+      final front = RegExp(r'^(\d+)\s*[xX]?\s+(.+)$').firstMatch(line);
+      final back = RegExp(r'^(.+?)\s+[xX]\s*(\d+)$').firstMatch(line);
+      if (front != null) {
+        qty = int.parse(front.group(1)!);
+        rest = front.group(2)!;
+      } else if (back != null) {
+        rest = back.group(1)!;
+        qty = int.parse(back.group(2)!);
+      }
+      if (qty <= 0) continue;
+      RCard? c;
+      final code = _codeInText.firstMatch(rest);
+      if (code != null) c = _byCode(code.group(1)!, code.group(2)!, code.group(3)!);
+      if (c == null) {
+        final sn = _setNumber.firstMatch(rest);
+        if (sn != null) c = _byCode(sn.group(1)!, sn.group(2)!, '');
+      }
+      c ??= _byName(rest);
+      if (c == null) {
+        r.unmatched.add(line);
+      } else {
+        bump(r.cards, c.key, qty);
+      }
+    }
+    return r;
   }
 
   /* ----- codes ----- */

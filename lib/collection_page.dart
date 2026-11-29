@@ -259,7 +259,9 @@ class _CollectionPageState extends State<CollectionPage> {
             ),
             PopupMenuButton<String>(
               onSelected: (v) {
-                if (v == 'rescan') {
+                if (v == 'import') {
+                  _import();
+                } else if (v == 'rescan') {
                   final b = bulkId == null ? null : app.bulk(bulkId!);
                   if (b == null) {
                     toast(context, 'Pick a bulk first (long-press it for more)');
@@ -271,6 +273,7 @@ class _CollectionPageState extends State<CollectionPage> {
                 }
               },
               itemBuilder: (_) => const [
+                PopupMenuItem(value: 'import', child: Text('Import cards (code or list)…')),
                 PopupMenuItem(value: 'rescan', child: Text('Rescan this bulk…')),
                 PopupMenuItem(value: 'codes', child: Text('Copy card list')),
                 PopupMenuItem(value: 'pa', child: Text('Copy Piltover Archive code')),
@@ -407,6 +410,103 @@ class _CollectionPageState extends State<CollectionPage> {
       }
     }
     app.setCount(b, key, cur + delta);
+  }
+
+  Future<void> _import() async {
+    final ctl = TextEditingController();
+    final clip = await Clipboard.getData(Clipboard.kTextPlain);
+    if ((clip?.text ?? '').trim().isNotEmpty) ctl.text = clip!.text!.trim();
+    if (!mounted) return;
+    final go = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Import cards'),
+        content: SizedBox(
+          width: double.maxFinite,
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+            const Text(
+                'Paste a Piltover Archive code, a TCGplayer list, or one card per line '
+                '(e.g. "3 Defy", "RAD-005 x2", "2 Lingering Animus (RAD) 005/167").',
+                style: TextStyle(color: P.sub, fontSize: 13)),
+            const SizedBox(height: 10),
+            TextField(
+              controller: ctl,
+              minLines: 5,
+              maxLines: 10,
+              decoration: const InputDecoration(hintText: 'Paste here'),
+            ),
+          ]),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Read')),
+        ],
+      ),
+    );
+    if (go != true || !mounted) return;
+    final res = app.parseImport(ctl.text);
+    if (res.cards.isEmpty) {
+      toast(context, res.unmatched.isEmpty ? 'Nothing to import' : 'No cards recognised');
+      return;
+    }
+    var target = (bulkId == null ? null : app.bulk(bulkId!)) ?? app.bulk(app.scanBulk ?? '') ?? app.bulks.first;
+    final keys = res.cards.keys.toList()..sort((a, b) => app.nameOf(a).compareTo(app.nameOf(b)));
+    final ok = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, set) => SizedBox(
+          height: MediaQuery.of(ctx).size.height * 0.8,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(18, 0, 18, 14),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              Text('${sumCounts(res.cards)} cards found', style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w900)),
+              if (res.unmatched.isNotEmpty)
+                Text('${res.unmatched.length} line(s) not recognised — listed at the bottom',
+                    style: const TextStyle(color: P.orange, fontWeight: FontWeight.w700)),
+              const SizedBox(height: 8),
+              Expanded(
+                child: ListView(children: [
+                  for (final k in keys)
+                    ListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      leading: SizedBox(width: 30, child: CardImage(app.card(k), radius: 4, cacheWidth: 100)),
+                      title: Text(app.nameOf(k), style: const TextStyle(fontWeight: FontWeight.w700)),
+                      subtitle: Text(k),
+                      trailing: Text('x${res.cards[k]}', style: const TextStyle(fontWeight: FontWeight.w900)),
+                    ),
+                  if (res.unmatched.isNotEmpty) ...[
+                    const Padding(
+                      padding: EdgeInsets.only(top: 12, bottom: 4),
+                      child: Text('Not recognised', style: TextStyle(fontWeight: FontWeight.w900, color: P.orange)),
+                    ),
+                    for (final u in res.unmatched) Text(u, style: const TextStyle(color: P.sub)),
+                  ],
+                ]),
+              ),
+              const SizedBox(height: 8),
+              Row(children: [
+                Expanded(
+                  child: DropdownButton<Bulk>(
+                    value: target,
+                    isExpanded: true,
+                    items: [for (final b in app.bulks) DropdownMenuItem(value: b, child: Text(b.name))],
+                    onChanged: (b) => set(() => target = b ?? target),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Add to bulk')),
+              ]),
+            ]),
+          ),
+        ),
+      ),
+    );
+    if (ok != true || !mounted) return;
+    app.addToBulk(target, res.cards);
+    toast(context, 'Added ${sumCounts(res.cards)} cards to ${target.name}');
   }
 
   Future<void> _removeWithReason(String key) async {
