@@ -16,6 +16,9 @@ class RCard {
   final double price;
   final bool champ; // champion unit
   final List<String> domains; // empty = colourless
+  final int cost; // -1 = unknown
+  final int might; // -1 = unknown / none
+  final bool banned;
 
   const RCard({
     required this.code,
@@ -29,7 +32,13 @@ class RCard {
     required this.price,
     this.champ = false,
     this.domains = const [],
+    this.cost = -1,
+    this.might = -1,
+    this.banned = false,
   });
+
+  /// Rare or better, or a special printing: gets the sparkle on reveal.
+  bool get isShiny => rarity == 'Rare' || rarity == 'Epic' || rarity == 'Showcase' || variant.isNotEmpty;
 
   bool get isPromo => set == 'OPP' || set == 'PR' || set == 'JDG';
 
@@ -126,6 +135,9 @@ class CardDb {
         price: (row[9] as num).toDouble(),
         champ: row.length > 12 && row[12] == 1,
         domains: (row[8] as String).split('/').where((d) => d.isNotEmpty).toList(),
+        cost: row.length > 13 ? (row[13] as num).toInt() : -1,
+        might: row.length > 14 ? (row[14] as num).toInt() : -1,
+        banned: row.length > 15 && row[15] == 1,
       );
       db.all.add(c);
       if (c.code.isNotEmpty) {

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
@@ -7,18 +8,80 @@ import 'package:flutter/services.dart';
 import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart';
 
 import 'cards.dart';
+import 'sfx.dart';
 import 'theme.dart';
 
-/// One photo and what it was read as.
+/// One scanned card (or, while [gridRows] > 1 and pending, a whole grid photo being read).
 class Scan {
   final int id;
-  final String photoPath;
+  String photoPath;
   Identification? result;
   bool removed = false;
+  int qty = 1;
+  int gridRows = 1, gridCols = 1;
   void Function(Scan)? onDone;
   Scan(this.id, this.photoPath);
   bool get pending => result == null;
-  RCard? get card => removed ? null : result?.card;
+  bool get isGridShot => gridRows * gridCols > 1;
+  RCard? get card => (removed || qty <= 0) ? null : result?.card;
+}
+
+/// Grid layouts offered before scanning (rows x columns).
+class GridLayout {
+  final int rows, cols;
+  const GridLayout(this.rows, this.cols);
+  int get cells => rows * cols;
+  String get label => cells == 1 ? 'Single' : '$cols×$rows';
+  @override
+  bool operator ==(Object o) => o is GridLayout && o.rows == rows && o.cols == cols;
+  @override
+  int get hashCode => rows * 31 + cols;
+}
+
+const gridLayouts = [
+  GridLayout(1, 1),
+  GridLayout(1, 2),
+  GridLayout(1, 3),
+  GridLayout(2, 2),
+  GridLayout(2, 3),
+  GridLayout(3, 3),
+  GridLayout(3, 4),
+  GridLayout(4, 3),
+  GridLayout(4, 4),
+];
+
+class _Line {
+  final Rect box;
+  final String text;
+  _Line(this.box, this.text);
+}
+
+/// Splits a photo's text lines into grid cells (row by row). Text on a Riftbound card starts
+/// around the middle (name) and ends at the collector line, so the top row's text begins about
+/// half a card below the cards' top edge; the cell maths allows for that.
+List<List<String>> splitGrid(List<_Line> lines, int rows, int cols) {
+  final cells = List.generate(rows * cols, (_) => <_Line>[]);
+  final useful = lines.where((l) => l.text.trim().length >= 2).toList();
+  if (useful.isEmpty) return cells.map((_) => <String>[]).toList();
+  var top = double.infinity, bottom = -double.infinity, left = double.infinity, right = -double.infinity;
+  for (final l in useful) {
+    top = math.min(top, l.box.top);
+    bottom = math.max(bottom, l.box.bottom);
+    left = math.min(left, l.box.left);
+    right = math.max(right, l.box.right);
+  }
+  const textStart = 0.5; // fraction of a card above the first text line
+  final h = (bottom - top) / (rows - textStart).clamp(0.5, 99);
+  final w = (right - left) / cols;
+  for (final l in useful) {
+    final c = l.box.center;
+    final r = ((c.dy - top + textStart * h) / h).floor().clamp(0, rows - 1);
+    final k = ((c.dx - left) / w).floor().clamp(0, cols - 1);
+    cells[r * cols + k].add(l);
+  }
+  return [
+    for (final cell in cells) (cell..sort((a, b) => a.box.top.compareTo(b.box.top))).map((l) => l.text).toList()
+  ];
 }
 
 /// Reads photos in the background, one after another, even if the screen that took them closes.
@@ -28,40 +91,48 @@ class ScanService {
 
   CardDb? db;
   TextRecognizer? _ocr;
-  final List<Scan> _queue = [];
-  bool _busy = false;
   int _nextId = 0;
 
   Scan newScan(String path) => Scan(_nextId++, path);
 
-  void read(Scan s) {
-    _queue.add(s);
-    unawaited(_pump());
+  Future<void> _tail = Future.value();
+
+  /// Reads one photo. For a grid, returns one result per cell that has a card (row by row).
+  Future<List<Identification>> recognize(String path, {int rows = 1, int cols = 1}) {
+    final done = Completer<List<Identification>>();
+    _tail = _tail.then((_) async {
+      try {
+        _ocr ??= TextRecognizer(script: TextRecognitionScript.latin);
+        final text = await _ocr!.processImage(InputImage.fromFilePath(path));
+        final lines = <_Line>[
+          for (final b in text.blocks)
+            for (final l in b.lines) _Line(l.boundingBox, l.text),
+        ];
+        if (rows * cols == 1) {
+          done.complete([db!.identify(lines.map((l) => l.text).toList())]);
+        } else {
+          final out = <Identification>[];
+          for (final cell in splitGrid(lines, rows, cols)) {
+            if (cell.join().replaceAll(RegExp(r'\s'), '').length < 4) continue; // empty spot
+            out.add(db!.identify(cell));
+          }
+          done.complete(out);
+        }
+      } catch (_) {
+        done.complete([const Identification(null, 0, 'Couldn\'t read photo')]);
+      }
+    });
+    return done.future;
   }
 
-  Future<void> _pump() async {
-    if (_busy) return;
-    _busy = true;
-    _ocr ??= TextRecognizer(script: TextRecognitionScript.latin);
-    while (_queue.isNotEmpty) {
-      final s = _queue.removeAt(0);
-      Identification res;
-      try {
-        final text = await _ocr!.processImage(InputImage.fromFilePath(s.photoPath));
-        final lines = <String>[
-          for (final b in text.blocks)
-            for (final l in b.lines) l.text,
-        ];
-        res = db!.identify(lines);
-      } catch (_) {
-        res = const Identification(null, 0, 'Couldn\'t read photo');
-      }
-      s.result = res;
+  /// Single-card read for the deck scanner.
+  void read(Scan s) {
+    recognize(s.photoPath).then((r) {
+      s.result = r.first;
       try {
         s.onDone?.call(s);
       } catch (_) {}
-    }
-    _busy = false;
+    });
   }
 }
 
@@ -71,7 +142,18 @@ class CameraBox extends StatefulWidget {
   final void Function(Scan) onShot;
   final String hint;
   final int pending;
-  const CameraBox({super.key, required this.onShot, this.hint = 'One card in the frame · tap anywhere', this.pending = 0});
+  final GridLayout layout;
+  final String? banner; // e.g. "Rescanning card #4"
+  final bool? highRes; // defaults to true for grids
+  bool get _hi => highRes ?? layout.cells > 1;
+  const CameraBox(
+      {super.key,
+      required this.onShot,
+      this.hint = 'One card in the frame · tap anywhere',
+      this.pending = 0,
+      this.layout = const GridLayout(1, 1),
+      this.banner,
+      this.highRes});
 
   @override
   State<CameraBox> createState() => CameraBoxState();
@@ -99,7 +181,8 @@ class CameraBoxState extends State<CameraBox> with WidgetsBindingObserver {
         return;
       }
       final back = cams.firstWhere((c) => c.lensDirection == CameraLensDirection.back, orElse: () => cams.first);
-      final cam = CameraController(back, ResolutionPreset.veryHigh, enableAudio: false);
+      final cam = CameraController(back, widget._hi ? ResolutionPreset.max : ResolutionPreset.veryHigh,
+          enableAudio: false);
       await cam.initialize();
       await cam.setFlashMode(_torch ? FlashMode.torch : FlashMode.off);
       if (!mounted) {
@@ -136,6 +219,18 @@ class CameraBoxState extends State<CameraBox> with WidgetsBindingObserver {
   }
 
   @override
+  void didUpdateWidget(CameraBox old) {
+    super.didUpdateWidget(old);
+    if (old._hi != widget._hi) {
+      final cam = _cam;
+      _cam = null;
+      cam?.dispose();
+      setState(() {});
+      _init();
+    }
+  }
+
+  @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _cam?.dispose();
@@ -155,6 +250,7 @@ class CameraBoxState extends State<CameraBox> with WidgetsBindingObserver {
         if (_queued > 0) _queued--;
         final file = await cam.takePicture();
         HapticFeedback.lightImpact();
+        Sfx.tick();
         widget.onShot(ScanService.instance.newScan(file.path));
       } while (_queued > 0 && _cam == cam && mounted);
     } catch (_) {
@@ -210,22 +306,21 @@ class CameraBoxState extends State<CameraBox> with WidgetsBindingObserver {
             fit: StackFit.expand,
             children: [
               preview,
-              IgnorePointer(
-                child: Center(
-                  child: FractionallySizedBox(
-                    heightFactor: 0.82,
-                    child: AspectRatio(
-                      aspectRatio: 63 / 88,
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          border: Border.all(color: Colors.white70, width: 2),
-                          borderRadius: BorderRadius.circular(14),
-                        ),
-                      ),
+              IgnorePointer(child: GridGuide(layout: widget.layout)),
+              if (widget.banner != null)
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  top: 54,
+                  child: Center(
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                      decoration: BoxDecoration(color: P.orange, borderRadius: BorderRadius.circular(14)),
+                      child: Text(widget.banner!,
+                          style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800)),
                     ),
                   ),
                 ),
-              ),
               Positioned(
                 right: 8,
                 top: 8,
@@ -326,4 +421,122 @@ class ScanTile extends StatelessWidget {
       ),
     );
   }
+}
+
+
+/// Card outlines drawn over the camera for the chosen layout.
+class GridGuide extends StatelessWidget {
+  final GridLayout layout;
+  const GridGuide({super.key, required this.layout});
+  @override
+  Widget build(BuildContext context) {
+    const gap = 6.0;
+    return LayoutBuilder(builder: (ctx, box) {
+      final aspect = (layout.cols * 63 + (layout.cols - 1) * gap) / (layout.rows * 88 + (layout.rows - 1) * gap);
+      var w = box.maxWidth * 0.9, h = w / aspect;
+      if (h > box.maxHeight * 0.84) {
+        h = box.maxHeight * 0.84;
+        w = h * aspect;
+      }
+      final cw = (w - gap * (layout.cols - 1)) / layout.cols;
+      final ch = (h - gap * (layout.rows - 1)) / layout.rows;
+      return Center(
+        child: SizedBox(
+          width: w,
+          height: h,
+          child: Column(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+            for (var r = 0; r < layout.rows; r++)
+              Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+                for (var c = 0; c < layout.cols; c++)
+                  Container(
+                    width: cw,
+                    height: ch,
+                    decoration: BoxDecoration(
+                      border: Border.all(color: Colors.white70, width: layout.cells > 1 ? 1.5 : 2),
+                      borderRadius: BorderRadius.circular(layout.cells > 4 ? 6 : 12),
+                    ),
+                  ),
+              ]),
+          ]),
+        ),
+      );
+    });
+  }
+}
+
+/// Tiny picture of a layout, for the layout picker.
+class LayoutDiagram extends StatelessWidget {
+  final GridLayout layout;
+  final double height;
+  final Color color;
+  const LayoutDiagram(this.layout, {super.key, this.height = 34, this.color = P.accent});
+  @override
+  Widget build(BuildContext context) {
+    final gap = height / 22;
+    final ch = (height - gap * (layout.rows - 1)) / layout.rows;
+    final cw = ch * 63 / 88;
+    return Column(mainAxisSize: MainAxisSize.min, children: [
+      for (var r = 0; r < layout.rows; r++)
+        Padding(
+          padding: EdgeInsets.only(top: r == 0 ? 0 : gap),
+          child: Row(mainAxisSize: MainAxisSize.min, children: [
+            for (var c = 0; c < layout.cols; c++)
+              Container(
+                width: cw,
+                height: ch,
+                margin: EdgeInsets.only(left: c == 0 ? 0 : gap),
+                decoration: BoxDecoration(color: color, borderRadius: BorderRadius.circular(cw / 6)),
+              ),
+          ]),
+        ),
+    ]);
+  }
+}
+
+/// Bottom sheet to pick the grid layout. Returns the chosen layout.
+Future<GridLayout?> pickLayout(BuildContext context, GridLayout current) {
+  return showModalBottomSheet<GridLayout>(
+    context: context,
+    showDragHandle: true,
+    builder: (ctx) => SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          const Text('How are the cards laid out?', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
+          const SizedBox(height: 4),
+          const Text('Lay cards in a neat grid, edges close together, bottom code lines visible.',
+              style: TextStyle(color: P.sub, fontSize: 13)),
+          const SizedBox(height: 12),
+          GridView.count(
+            crossAxisCount: 3,
+            shrinkWrap: true,
+            mainAxisSpacing: 10,
+            crossAxisSpacing: 10,
+            childAspectRatio: 1.05,
+            physics: const NeverScrollableScrollPhysics(),
+            children: [
+              for (final l in gridLayouts)
+                Material(
+                  color: l == current ? P.accent.withValues(alpha: 0.12) : Colors.white,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(18),
+                    side: BorderSide(color: l == current ? P.accent : P.line, width: l == current ? 2 : 1),
+                  ),
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(18),
+                    onTap: () => Navigator.pop(ctx, l),
+                    child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+                      LayoutDiagram(l, height: 46),
+                      const SizedBox(height: 8),
+                      Text(l.cells == 1 ? 'Single' : '${l.cols}×${l.rows} · ${l.cells}',
+                          style: const TextStyle(fontWeight: FontWeight.w800)),
+                    ]),
+                  ),
+                ),
+            ],
+          ),
+        ]),
+      ),
+    ),
+  );
 }

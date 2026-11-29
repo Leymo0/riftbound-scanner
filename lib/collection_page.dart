@@ -1,16 +1,19 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'activity_page.dart';
 import 'cards.dart';
 import 'model.dart';
 import 'pacode.dart';
 import 'pickers.dart';
+import 'scan_page.dart';
 import 'theme.dart';
 
 class _Item {
   final String key;
   final RCard? card;
-  int copies = 0, used = 0, shared = 0;
+  int copies = 0, used = 0, shared = 0, addedAt = 0;
+  final Set<String> freshIn = {}; // bulk ids where this card is NEW
   final Map<String, int> decks = {};
   _Item(this.key, this.card);
 }
@@ -31,13 +34,46 @@ class _CollectionPageState extends State<CollectionPage> {
   final Set<String> sets = {};
   final Set<String> rarities = {};
   bool champOnly = false;
+  final Set<String> costs = {};
+  final Set<String> mights = {};
+  String sort = 'latest';
+  bool desc = true;
+  final Map<String, Set<String>> _seen = {}; // NEW markers shown this visit
+
+  static const sorts = {
+    'latest': 'Latest added',
+    'name': 'Name',
+    'number': 'Set & number',
+    'cost': 'Cost',
+    'might': 'Might',
+    'rarity': 'Rarity',
+    'copies': 'Copies',
+    'price': 'Price',
+  };
+  static const statList = ['0', '1', '2', '3', '4', '5', '6', '7+'];
+  static const rarityRank = {'Common': 0, 'Uncommon': 1, 'Rare': 2, 'Epic': 3, 'Showcase': 4, 'Promo': 5};
+
+  @override
+  void dispose() {
+    _flushSeen();
+    super.dispose();
+  }
+
+  void _flushSeen() {
+    if (_seen.isEmpty) return;
+    final seen = Map<String, Set<String>>.of(_seen);
+    _seen.clear();
+    Future.microtask(() => app.markSeen(seen));
+  }
 
   static const typeList = ['Unit', 'Spell', 'Gear', 'Legend', 'Battlefield', 'Rune'];
   static const domainList = ['Fury', 'Calm', 'Mind', 'Body', 'Chaos', 'Order', 'Colorless'];
   static const rarityList = ['Common', 'Uncommon', 'Rare', 'Epic', 'Showcase', 'Promo'];
 
   int get filterCount =>
-      types.length + domains.length + sets.length + rarities.length + (champOnly ? 1 : 0);
+      types.length + domains.length + sets.length + rarities.length + costs.length + mights.length + (champOnly ? 1 : 0);
+
+  static String _bucket(int v) => v < 0 ? '?' : (v >= 7 ? '7+' : '$v');
 
   List<Bulk> get shown {
     if (bulkId == null) return app.bulks;
@@ -53,6 +89,8 @@ class _CollectionPageState extends State<CollectionPage> {
         final it = m.putIfAbsent(k, () => _Item(k, app.card(k)));
         final x = u[k];
         it.copies += n;
+        it.addedAt = (b.added[k] ?? 0) > it.addedAt ? b.added[k]! : it.addedAt;
+        if (b.fresh.contains(k)) it.freshIn.add(b.id);
         if (x != null) {
           it.used += x.used;
           it.shared += x.shared;
@@ -75,15 +113,46 @@ class _CollectionPageState extends State<CollectionPage> {
       }
       if (sets.isNotEmpty && !sets.contains(c.set)) return false;
       if (rarities.isNotEmpty && !rarities.contains(c.rarity)) return false;
+      if (costs.isNotEmpty && !costs.contains(_bucket(c.cost))) return false;
+      if (mights.isNotEmpty && !mights.contains(_bucket(c.might))) return false;
       return true;
     }).toList();
-    list.sort((a, b) {
+    int byNumber(_Item a, _Item b) {
       final ca = a.card, cb = b.card;
       if (ca == null || cb == null) return a.key.compareTo(b.key);
       final s = setOrder.indexOf(ca.set).compareTo(setOrder.indexOf(cb.set));
       if (s != 0) return s;
       final n = ca.num.compareTo(cb.num);
       return n != 0 ? n : a.key.compareTo(b.key);
+    }
+
+    int stat(int v) => v < 0 ? 999 : v; // unknown last
+    int primary(_Item a, _Item b) {
+      final ca = a.card, cb = b.card;
+      switch (sort) {
+        case 'latest':
+          return a.addedAt.compareTo(b.addedAt);
+        case 'name':
+          return (ca?.name ?? a.key).compareTo(cb?.name ?? b.key);
+        case 'cost':
+          return stat(ca?.cost ?? -1).compareTo(stat(cb?.cost ?? -1));
+        case 'might':
+          return stat(ca?.might ?? -1).compareTo(stat(cb?.might ?? -1));
+        case 'rarity':
+          return (rarityRank[ca?.rarity] ?? 9).compareTo(rarityRank[cb?.rarity] ?? 9);
+        case 'copies':
+          return a.copies.compareTo(b.copies);
+        case 'price':
+          return (ca?.price ?? -1).compareTo(cb?.price ?? -1);
+        default:
+          return byNumber(a, b);
+      }
+    }
+
+    list.sort((a, b) {
+      final p = primary(a, b);
+      if (p != 0) return desc ? -p : p;
+      return byNumber(a, b);
     });
     return list;
   }
@@ -95,6 +164,11 @@ class _CollectionPageState extends State<CollectionPage> {
       builder: (ctx) => SafeArea(
         child: Column(mainAxisSize: MainAxisSize.min, children: [
           ListTile(
+              leading: const Icon(Icons.document_scanner_outlined, color: P.accent),
+              title: Text('Rescan "${b.name}"'),
+              subtitle: const Text('Scan the whole bulk again and review the differences'),
+              onTap: () => Navigator.pop(ctx, 's')),
+          ListTile(
               leading: const Icon(Icons.edit), title: Text('Rename "${b.name}"'), onTap: () => Navigator.pop(ctx, 'r')),
           ListTile(
               leading: const Icon(Icons.delete_outline, color: P.red),
@@ -104,7 +178,17 @@ class _CollectionPageState extends State<CollectionPage> {
       ),
     );
     if (!mounted || act == null) return;
-    if (act == 'r') {
+    if (act == 's') {
+      final ok = await confirm(context, 'Rescan ${b.name}?',
+          'Scan every card in this bulk. Before anything changes you\'ll see what\'s missing and what\'s extra.',
+          yes: 'Start');
+      if (ok && mounted) {
+        Navigator.push(
+            context,
+            MaterialPageRoute(
+                builder: (_) => Scaffold(body: Bg(child: ScanSession(app: app, mode: SessionMode.rescan, bulk: b)))));
+      }
+    } else if (act == 'r') {
       final n = await askText(context, 'Rename bulk', initial: b.name);
       if (n != null && n.isNotEmpty) app.renameBulk(b, n);
     } else if (act == 'd') {
@@ -168,9 +252,26 @@ class _CollectionPageState extends State<CollectionPage> {
             const SizedBox(width: 10),
             Tag('$total cards', P.accent, solid: false),
             const Spacer(),
+            IconButton(
+              tooltip: 'Activity',
+              onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => ActivityPage(app: app))),
+              icon: const Icon(Icons.history, color: P.sub),
+            ),
             PopupMenuButton<String>(
-              onSelected: _export,
+              onSelected: (v) {
+                if (v == 'rescan') {
+                  final b = bulkId == null ? null : app.bulk(bulkId!);
+                  if (b == null) {
+                    toast(context, 'Pick a bulk first (long-press it for more)');
+                  } else {
+                    _bulkMenu(b);
+                  }
+                } else {
+                  _export(v);
+                }
+              },
               itemBuilder: (_) => const [
+                PopupMenuItem(value: 'rescan', child: Text('Rescan this bulk…')),
                 PopupMenuItem(value: 'codes', child: Text('Copy card list')),
                 PopupMenuItem(value: 'pa', child: Text('Copy Piltover Archive code')),
               ],
@@ -188,7 +289,10 @@ class _CollectionPageState extends State<CollectionPage> {
                 child: ChoiceChip(
                   label: const Text('All'),
                   selected: bulkId == null,
-                  onSelected: (_) => setState(() => bulkId = null),
+                  onSelected: (_) {
+                    _flushSeen();
+                    setState(() => bulkId = null);
+                  },
                 ),
               ),
               for (final b in app.bulks)
@@ -199,7 +303,10 @@ class _CollectionPageState extends State<CollectionPage> {
                     child: ChoiceChip(
                       label: Text('${b.name} · ${b.total}'),
                       selected: bulkId == b.id,
-                      onSelected: (_) => setState(() => bulkId = b.id),
+                      onSelected: (_) {
+                        _flushSeen();
+                        setState(() => bulkId = b.id);
+                      },
                     ),
                   ),
                 ),
@@ -217,6 +324,8 @@ class _CollectionPageState extends State<CollectionPage> {
               ),
             ),
             const SizedBox(width: 8),
+            IconButton.filledTonal(tooltip: 'Sort', onPressed: _sortSheet, icon: const Icon(Icons.sort)),
+            const SizedBox(width: 6),
             Badge(
               isLabelVisible: filterCount > 0,
               label: Text('$filterCount'),
@@ -247,6 +356,9 @@ class _CollectionPageState extends State<CollectionPage> {
 
   Widget _tile(_Item it) {
     final allUsed = it.used >= it.copies && it.used > 0;
+    for (final b in it.freshIn) {
+      _seen.putIfAbsent(b, () => {}).add(it.key);
+    }
     return GestureDetector(
       onTap: () => _detail(it.key),
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
@@ -265,6 +377,8 @@ class _CollectionPageState extends State<CollectionPage> {
                 child: Tag('${it.shared}/${it.copies} shared', P.shared,
                     onTap: () => showDecksUsing(context, app, app.nameOf(it.key), it.decks))),
           Positioned(right: 4, top: 4, child: Tag('x${it.copies}', P.ink)),
+          if (it.freshIn.isNotEmpty)
+            const Positioned(right: 4, top: 24, child: Tag('NEW', P.red)),
           if (it.used > 0)
             Positioned(
                 left: 4,
@@ -293,6 +407,111 @@ class _CollectionPageState extends State<CollectionPage> {
       }
     }
     app.setCount(b, key, cur + delta);
+  }
+
+  Future<void> _removeWithReason(String key) async {
+    final owners = app.bulks.where((b) => (b.cards[key] ?? 0) > 0).toList();
+    if (owners.isEmpty) return;
+    var bulk = owners.first;
+    var n = 1;
+    var reason = 'traded';
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, set) => AlertDialog(
+          title: Text('Take out ${app.nameOf(key)}'),
+          content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Wrap(spacing: 6, children: [
+              for (final r in const ['traded', 'sold', 'removed'])
+                ChoiceChip(
+                  label: Text(r[0].toUpperCase() + r.substring(1)),
+                  selected: reason == r,
+                  onSelected: (_) => set(() => reason = r),
+                ),
+            ]),
+            const SizedBox(height: 10),
+            if (owners.length > 1)
+              DropdownButton<Bulk>(
+                value: bulk,
+                isExpanded: true,
+                items: [for (final b in owners) DropdownMenuItem(value: b, child: Text('${b.name} (${b.cards[key]})'))],
+                onChanged: (b) => set(() {
+                  bulk = b ?? bulk;
+                  n = n.clamp(1, bulk.cards[key] ?? 1);
+                }),
+              ),
+            Row(children: [
+              const Text('Copies'),
+              const Spacer(),
+              IconButton(onPressed: n > 1 ? () => set(() => n--) : null, icon: const Icon(Icons.remove_circle_outline)),
+              Text('$n', style: const TextStyle(fontWeight: FontWeight.w900)),
+              IconButton(
+                  onPressed: n < (bulk.cards[key] ?? 0) ? () => set(() => n++) : null,
+                  icon: const Icon(Icons.add_circle_outline)),
+            ]),
+          ]),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Confirm')),
+          ],
+        ),
+      ),
+    );
+    if (ok != true || !mounted) return;
+    final hurt = app.decksHurtByRemoving(bulk, key);
+    if (hurt.isNotEmpty) {
+      final go = await confirm(context, 'Used by decks',
+          '${app.nameOf(key)} is used by: ${hurt.map((d) => d.name).join(', ')}.\nThey will show it as missing.',
+          yes: 'Continue');
+      if (!go) return;
+    }
+    app.setCount(bulk, key, (bulk.cards[key] ?? 0) - n, reason: reason);
+  }
+
+  void _sortSheet() {
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, set) => SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(18, 0, 18, 16),
+            child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              Row(children: [
+                const Text('Sort by', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w900)),
+                const Spacer(),
+                SegmentedButton<bool>(
+                  segments: const [
+                    ButtonSegment(value: false, icon: Icon(Icons.arrow_upward), label: Text('Up')),
+                    ButtonSegment(value: true, icon: Icon(Icons.arrow_downward), label: Text('Down')),
+                  ],
+                  selected: {desc},
+                  onSelectionChanged: (v) {
+                    set(() => desc = v.first);
+                    setState(() {});
+                  },
+                ),
+              ]),
+              const SizedBox(height: 10),
+              Wrap(spacing: 6, runSpacing: 6, children: [
+                for (final e in sorts.entries)
+                  ChoiceChip(
+                    label: Text(e.value),
+                    selected: sort == e.key,
+                    onSelected: (_) {
+                      set(() {
+                        sort = e.key;
+                        desc = e.key == 'latest' || e.key == 'copies' || e.key == 'price' || e.key == 'rarity';
+                      });
+                      setState(() {});
+                    },
+                  ),
+              ]),
+            ]),
+          ),
+        ),
+      ),
+    );
   }
 
   void _detail(String key) {
@@ -354,6 +573,12 @@ class _CollectionPageState extends State<CollectionPage> {
                             textAlign: TextAlign.center, style: const TextStyle(fontWeight: FontWeight.w900))),
                     IconButton(onPressed: () => _change(b, key, 1), icon: const Icon(Icons.add_circle_outline)),
                   ]),
+                const SizedBox(height: 6),
+                OutlinedButton.icon(
+                  onPressed: () => _removeWithReason(key),
+                  icon: const Icon(Icons.swap_horiz),
+                  label: const Text('Traded / sold / removed…'),
+                ),
                 const SizedBox(height: 10),
                 const Text('Used by decks', style: TextStyle(fontWeight: FontWeight.w800)),
                 if (decks.isEmpty) const Text('None', style: TextStyle(color: P.sub)),
@@ -418,6 +643,8 @@ class _CollectionPageState extends State<CollectionPage> {
                       domains.clear();
                       sets.clear();
                       rarities.clear();
+                      costs.clear();
+                      mights.clear();
                       champOnly = false;
                     });
                     setState(() {});
@@ -438,6 +665,8 @@ class _CollectionPageState extends State<CollectionPage> {
                 ),
               ),
               group('Domain', domainList, domains),
+              group('Cost', statList, costs),
+              group('Might', statList, mights),
               group('Set', allSets, sets),
               group('Rarity', rarityList, rarities),
               const SizedBox(height: 16),

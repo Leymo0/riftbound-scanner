@@ -31,10 +31,38 @@ class Bulk {
   final String id;
   String name;
   final Map<String, int> cards; // printing key -> copies
+  final Map<String, int> added = {}; // printing key -> last time copies were added (ms)
+  final Set<String> fresh = {}; // printing keys marked NEW until seen
   Bulk(this.id, this.name, [Map<String, int>? c]) : cards = c ?? {};
   int get total => sumCounts(cards);
-  Map<String, dynamic> toJson() => {'id': id, 'name': name, 'cards': cards};
-  factory Bulk.fromJson(Map<String, dynamic> j) => Bulk(j['id'] as String, j['name'] as String, _counts(j['cards']));
+  Map<String, dynamic> toJson() =>
+      {'id': id, 'name': name, 'cards': cards, 'added': added, 'fresh': fresh.toList()};
+  factory Bulk.fromJson(Map<String, dynamic> j) {
+    final b = Bulk(j['id'] as String, j['name'] as String, _counts(j['cards']));
+    b.added.addAll(_counts(j['added']));
+    b.fresh.addAll(_strings(j['fresh']));
+    return b;
+  }
+}
+
+/// One line in the activity history.
+class Activity {
+  final int t; // ms since epoch
+  final String kind; // added, removed, traded, sold, pack, rescan
+  final String bulk; // bulk name at the time
+  final String key; // printing key
+  final int n; // copies (negative = taken out)
+  Activity(this.t, this.kind, this.bulk, this.key, this.n);
+  Map<String, dynamic> toJson() => {'t': t, 'k': kind, 'b': bulk, 'c': key, 'n': n};
+  factory Activity.fromJson(Map<String, dynamic> j) =>
+      Activity((j['t'] as num).toInt(), j['k'] as String, j['b'] as String, j['c'] as String, (j['n'] as num).toInt());
+}
+
+/// What a bulk rescan found, by printing key.
+class BulkDiff {
+  final Map<String, int> missing = {}; // in the bulk but not scanned
+  final Map<String, int> extra = {}; // scanned but not in the bulk
+  bool get same => missing.isEmpty && extra.isEmpty;
 }
 
 enum Slot { legend, main, battlefield, rune, side, neeko }
@@ -202,6 +230,8 @@ class AppState extends ChangeNotifier {
   final Map<String, Map<String, Use>> use = {}; // bulk id -> printing key -> use
   final Map<String, DeckReport> reports = {};
   String? scanBulk; // bulk the scan tray adds to
+  bool sound = true;
+  final List<Activity> activity = []; // newest last
 
   final StreamController<FillEvent> _fills = StreamController<FillEvent>.broadcast();
   Stream<FillEvent> get fills => _fills.stream;
@@ -242,6 +272,10 @@ class AppState extends ChangeNotifier {
           decks.add(Deck.fromJson(d as Map<String, dynamic>));
         }
         scanBulk = j['scanBulk'] as String?;
+        sound = j['sound'] as bool? ?? true;
+        for (final a in (j['activity'] as List? ?? [])) {
+          activity.add(Activity.fromJson(a as Map<String, dynamic>));
+        }
       } catch (_) {}
     } else {
       // first run of v2: bring over the v1 list
@@ -267,6 +301,8 @@ class AppState extends ChangeNotifier {
           'bulks': bulks.map((b) => b.toJson()).toList(),
           'decks': decks.map((d) => d.toJson()).toList(),
           'scanBulk': scanBulk,
+          'sound': sound,
+          'activity': activity.map((a) => a.toJson()).toList(),
         }));
   }
 
@@ -301,17 +337,77 @@ class AppState extends ChangeNotifier {
     changed();
   }
 
-  void addToBulk(Bulk b, Map<String, int> cards) {
-    cards.forEach((k, v) => bump(b.cards, k, v));
+  void _log(String kind, Bulk b, String key, int n) {
+    activity.add(Activity(DateTime.now().millisecondsSinceEpoch, kind, b.name, key, n));
+    if (activity.length > 3000) activity.removeRange(0, activity.length - 3000);
+  }
+
+  int get freshCount => bulks.fold(0, (a, b) => a + b.fresh.length);
+
+  void addToBulk(Bulk b, Map<String, int> cards, {String kind = 'added'}) {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    cards.forEach((k, v) {
+      bump(b.cards, k, v);
+      b.added[k] = now;
+      b.fresh.add(k);
+      _log(kind, b, k, v);
+    });
     changed(announce: true);
   }
 
-  void setCount(Bulk b, String key, int n) {
+  void setCount(Bulk b, String key, int n, {String reason = 'removed'}) {
+    final cur = b.cards[key] ?? 0;
+    if (n == cur) return;
     if (n <= 0) {
       b.cards.remove(key);
+      b.added.remove(key);
+      b.fresh.remove(key);
     } else {
       b.cards[key] = n;
+      if (n > cur) b.added[key] = DateTime.now().millisecondsSinceEpoch;
     }
+    _log(n > cur ? 'added' : reason, b, key, n - cur);
+    changed(announce: true);
+  }
+
+  /// Clears NEW markers the user has now seen.
+  void markSeen(Map<String, Set<String>> seen) {
+    var any = false;
+    seen.forEach((bulkId, keys) {
+      final b = bulk(bulkId);
+      if (b == null) return;
+      final before = b.fresh.length;
+      b.fresh.removeAll(keys);
+      any = any || b.fresh.length != before;
+    });
+    if (any) changed();
+  }
+
+  BulkDiff diffBulk(Bulk b, Map<String, int> scanned) {
+    final d = BulkDiff();
+    for (final k in {...b.cards.keys, ...scanned.keys}) {
+      final delta = (scanned[k] ?? 0) - (b.cards[k] ?? 0);
+      if (delta > 0) d.extra[k] = delta;
+      if (delta < 0) d.missing[k] = -delta;
+    }
+    return d;
+  }
+
+  /// Replaces a bulk's contents with what a rescan found.
+  void replaceBulk(Bulk b, Map<String, int> scanned) {
+    final d = diffBulk(b, scanned);
+    final now = DateTime.now().millisecondsSinceEpoch;
+    d.missing.forEach((k, n) => _log('rescan', b, k, -n));
+    d.extra.forEach((k, n) {
+      _log('rescan', b, k, n);
+      b.added[k] = now;
+      b.fresh.add(k);
+    });
+    b.cards
+      ..clear()
+      ..addAll(scanned);
+    b.added.removeWhere((k, _) => !b.cards.containsKey(k));
+    b.fresh.removeWhere((k) => !b.cards.containsKey(k));
     changed(announce: true);
   }
 
@@ -538,7 +634,7 @@ class AppState extends ChangeNotifier {
       final c = card(key);
       if (c == null) return;
       String? why;
-      if (_banned.contains(c.identity)) {
+      if (c.banned || _banned.contains(c.identity)) {
         why = 'Banned';
       } else if (!types.contains(c.type)) {
         why = 'Wrong slot';

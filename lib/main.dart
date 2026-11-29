@@ -9,6 +9,7 @@ import 'decks_page.dart';
 import 'model.dart';
 import 'scan_page.dart';
 import 'scanner.dart';
+import 'sfx.dart';
 import 'theme.dart';
 
 void main() {
@@ -50,6 +51,7 @@ class _LoaderState extends State<Loader> {
       ScanService.instance.db = db;
       final a = AppState(db);
       await a.load();
+      Sfx.enabled = a.sound;
       if (mounted) setState(() => app = a);
     } catch (e) {
       if (mounted) setState(() => error = '$e');
@@ -92,6 +94,7 @@ class _ShellState extends State<Shell> {
   void initState() {
     super.initState();
     _sub = widget.app.fills.listen((e) {
+      Sfx.ding();
       setState(() => _shown.add(e));
       Timer(const Duration(milliseconds: 2600), () {
         if (mounted) setState(() => _shown.remove(e));
@@ -114,7 +117,7 @@ class _ShellState extends State<Shell> {
           ListenableBuilder(
             listenable: app,
             builder: (ctx, _) => switch (tab) {
-              0 => ScanPage(app: app),
+              0 => ScanSession(app: app, ctl: bulkSession),
               1 => CollectionPage(app: app),
               _ => DecksPage(app: app),
             },
@@ -160,17 +163,26 @@ class _ShellState extends State<Shell> {
           ),
         ]),
       ),
-      bottomNavigationBar: NavigationBar(
+      bottomNavigationBar: ListenableBuilder(
+        listenable: app,
+        builder: (ctx, _) => NavigationBar(
         selectedIndex: tab,
         backgroundColor: Colors.white,
         indicatorColor: P.accent.withValues(alpha: 0.15),
         onDestinationSelected: (i) => setState(() => tab = i),
-        destinations: const [
-          NavigationDestination(icon: Icon(Icons.camera_alt_outlined), selectedIcon: Icon(Icons.camera_alt), label: 'Scan'),
+        destinations: [
+          const NavigationDestination(
+              icon: Icon(Icons.camera_alt_outlined), selectedIcon: Icon(Icons.camera_alt), label: 'Scan'),
           NavigationDestination(
-              icon: Icon(Icons.grid_view_outlined), selectedIcon: Icon(Icons.grid_view_rounded), label: 'Collection'),
-          NavigationDestination(icon: Icon(Icons.style_outlined), selectedIcon: Icon(Icons.style), label: 'Decks'),
+              icon: Badge(
+                  isLabelVisible: app.freshCount > 0,
+                  label: Text('${app.freshCount}'),
+                  child: const Icon(Icons.grid_view_outlined)),
+              selectedIcon: const Icon(Icons.grid_view_rounded),
+              label: 'Collection'),
+          const NavigationDestination(icon: Icon(Icons.style_outlined), selectedIcon: Icon(Icons.style), label: 'Decks'),
         ],
+      ),
       ),
     );
   }
