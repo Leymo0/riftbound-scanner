@@ -44,7 +44,7 @@ class SessionCtl extends ChangeNotifier {
       target.result = null;
       target.removed = false;
       notifyListeners();
-      ScanService.instance.recognize(s.photoPath).then((r) {
+      ScanService.instance.recognize(s.photoPath, frame: s.frame).then((r) {
         target.result = r.first;
         if (r.first.card == null) {
           Sfx.error();
@@ -60,7 +60,7 @@ class SessionCtl extends ChangeNotifier {
     s.gridCols = l.cols;
     items.add(s);
     notifyListeners();
-    ScanService.instance.recognize(s.photoPath, rows: l.rows, cols: l.cols).then((results) {
+    ScanService.instance.recognize(s.photoPath, rows: l.rows, cols: l.cols, frame: s.frame).then((results) {
       final i = items.indexOf(s);
       if (l.cells == 1) {
         s.result = results.first;
@@ -350,6 +350,7 @@ class _ScanSessionState extends State<ScanSession> {
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         header,
         Expanded(
+          flex: ctl.layout.cells > 1 ? 3 : 1, // bigger camera for grids
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 12),
             child: CameraBox(
@@ -359,12 +360,13 @@ class _ScanSessionState extends State<ScanSession> {
               highRes: ctl.layout.cells > 1,
               banner: rescanIdx >= 0 ? 'Rescanning card #${rescanIdx + 1}' : null,
               hint: ctl.layout.cells > 1 && ctl.rescanTarget == null
-                  ? 'Fill the outlines · tap anywhere'
+                  ? 'Move close so the cards fill the outlines · tap'
                   : 'One card in the frame · tap anywhere',
             ),
           ),
         ),
         Expanded(
+          flex: ctl.layout.cells > 1 ? 2 : 1,
           child: ctl.items.isEmpty
               ? Center(
                   child: Text(

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
@@ -19,6 +20,7 @@ class Scan {
   bool removed = false;
   int qty = 1;
   int gridRows = 1, gridCols = 1;
+  ScanFrame? frame; // what the camera box showed when the photo was taken
   void Function(Scan)? onDone;
   Scan(this.id, this.photoPath);
   bool get pending => result == null;
@@ -49,6 +51,104 @@ const gridLayouts = [
   GridLayout(4, 3),
   GridLayout(4, 4),
 ];
+
+/// Where the outlines were on screen, so only text inside them is read.
+class ScanFrame {
+  final Size box; // camera box size on screen
+  final Size preview; // camera preview size, upright
+  final List<Rect> cells; // outlines in box coordinates, row by row
+  const ScanFrame(this.box, this.preview, this.cells);
+}
+
+/// Outline rectangles for a layout inside a camera box of [box] size.
+List<Rect> guideRects(Size box, GridLayout layout) {
+  const gap = 6.0;
+  final grid = layout.cells > 1;
+  final aspect = (layout.cols * 63 + (layout.cols - 1) * gap) / (layout.rows * 88 + (layout.rows - 1) * gap);
+  var w = box.width * (grid ? 0.96 : 0.9), h = w / aspect;
+  final maxH = box.height * (grid ? 0.9 : 0.84);
+  if (h > maxH) {
+    h = maxH;
+    w = h * aspect;
+  }
+  final cw = (w - gap * (layout.cols - 1)) / layout.cols;
+  final ch = (h - gap * (layout.rows - 1)) / layout.rows;
+  final left = (box.width - w) / 2, top = (box.height - h) / 2;
+  return [
+    for (var r = 0; r < layout.rows; r++)
+      for (var c = 0; c < layout.cols; c++) Rect.fromLTWH(left + c * (cw + gap), top + r * (ch + gap), cw, ch)
+  ];
+}
+
+/// Maps a point in the camera box to pixel coordinates in the photo. The preview fills the box
+/// (cover); preview and photo are both centred crops of a 3:4 sensor.
+Offset _boxToPhoto(Offset p, ScanFrame f, Size photo) {
+  final pv = f.preview;
+  final s = math.max(f.box.width / pv.width, f.box.height / pv.height);
+  final dw = pv.width * s, dh = pv.height * s;
+  final u = (p.dx - (f.box.width - dw) / 2) / dw, v = (p.dy - (f.box.height - dh) / 2) / dh;
+  (double, double) crop(double aspect) => aspect < 0.75 ? (aspect / 0.75, 1.0) : (1.0, 0.75 / aspect);
+  final (pfx, pfy) = crop(pv.width / pv.height);
+  final (ffx, ffy) = crop(photo.width / photo.height);
+  final sx = 0.5 + (u - 0.5) * pfx, sy = 0.5 + (v - 0.5) * pfy; // sensor
+  return Offset((0.5 + (sx - 0.5) / ffx) * photo.width, (0.5 + (sy - 0.5) / ffy) * photo.height);
+}
+
+Rect _rectToPhoto(Rect r, ScanFrame f, Size photo) =>
+    Rect.fromPoints(_boxToPhoto(r.topLeft, f, photo), _boxToPhoto(r.bottomRight, f, photo));
+
+/// Upright pixel size of a JPEG (reads the header and EXIF orientation only).
+Size? jpegSize(Uint8List b) {
+  if (b.length < 4 || b[0] != 0xFF || b[1] != 0xD8) return null;
+  var orientation = 1;
+  var i = 2;
+  int? w, h;
+  while (i + 9 < b.length) {
+    if (b[i] != 0xFF) {
+      i++;
+      continue;
+    }
+    final m = b[i + 1];
+    if (m == 0xFF) {
+      i++;
+      continue;
+    }
+    if (m == 0xD8 || m == 0x01 || (m >= 0xD0 && m <= 0xD7)) {
+      i += 2;
+      continue;
+    }
+    final len = (b[i + 2] << 8) | b[i + 3];
+    if (m == 0xE1 && orientation == 1) orientation = _exifOrientation(b, i + 4);
+    if (m >= 0xC0 && m <= 0xCF && m != 0xC4 && m != 0xC8 && m != 0xCC) {
+      h = (b[i + 5] << 8) | b[i + 6];
+      w = (b[i + 7] << 8) | b[i + 8];
+      break;
+    }
+    i += 2 + len;
+  }
+  if (w == null || h == null || w == 0 || h == 0) return null;
+  return orientation >= 5 ? Size(h.toDouble(), w.toDouble()) : Size(w.toDouble(), h.toDouble());
+}
+
+int _exifOrientation(Uint8List b, int start) {
+  if (start + 14 > b.length) return 1;
+  if (!(b[start] == 0x45 && b[start + 1] == 0x78 && b[start + 2] == 0x69 && b[start + 3] == 0x66)) return 1;
+  final t = start + 6;
+  final little = b[t] == 0x49;
+  int u16(int o) => little ? b[o] | (b[o + 1] << 8) : (b[o] << 8) | b[o + 1];
+  int u32(int o) => little
+      ? b[o] | (b[o + 1] << 8) | (b[o + 2] << 16) | (b[o + 3] << 24)
+      : (b[o] << 24) | (b[o + 1] << 16) | (b[o + 2] << 8) | b[o + 3];
+  final ifd = t + u32(t + 4);
+  if (ifd + 2 > b.length) return 1;
+  final n = u16(ifd);
+  for (var k = 0; k < n; k++) {
+    final e = ifd + 2 + k * 12;
+    if (e + 12 > b.length) break;
+    if (u16(e) == 0x0112) return u16(e + 8);
+  }
+  return 1;
+}
 
 class _Line {
   final Rect box;
@@ -98,7 +198,7 @@ class ScanService {
   Future<void> _tail = Future.value();
 
   /// Reads one photo. For a grid, returns one result per cell that has a card (row by row).
-  Future<List<Identification>> recognize(String path, {int rows = 1, int cols = 1}) {
+  Future<List<Identification>> recognize(String path, {int rows = 1, int cols = 1, ScanFrame? frame}) {
     final done = Completer<List<Identification>>();
     _tail = _tail.then((_) async {
       try {
@@ -108,11 +208,46 @@ class ScanService {
           for (final b in text.blocks)
             for (final l in b.lines) _Line(l.boundingBox, l.text),
         ];
+        // Where the on-screen outlines fall in the photo.
+        List<Rect>? cells;
+        if (frame != null && frame.cells.length == rows * cols && frame.preview.width > 0) {
+          final size = jpegSize(await File(path).readAsBytes());
+          if (size != null) cells = [for (final r in frame.cells) _rectToPhoto(r, frame, size)];
+        }
         if (rows * cols == 1) {
-          done.complete([db!.identify(lines.map((l) => l.text).toList())]);
+          var use = lines;
+          if (cells != null) {
+            final zone = cells.first.inflate(cells.first.width * 0.12);
+            final inside = lines.where((l) => zone.contains(l.box.center)).toList();
+            if (inside.isNotEmpty) use = inside;
+          }
+          done.complete([db!.identify(use.map((l) => l.text).toList())]);
         } else {
+          List<List<String>> split;
+          final byCell = cells == null ? null : List.generate(cells.length, (_) => <_Line>[]);
+          var placed = 0;
+          if (cells != null) {
+            final zones = [for (final c in cells) c.inflate(c.width * 0.04)];
+            for (final l in lines) {
+              for (var k = 0; k < zones.length; k++) {
+                if (zones[k].contains(l.box.center)) {
+                  byCell![k].add(l);
+                  placed++;
+                  break;
+                }
+              }
+            }
+          }
+          if (byCell != null && placed >= 2) {
+            split = [
+              for (final c in byCell)
+                (c..sort((a, b) => a.box.top.compareTo(b.box.top))).map((l) => l.text).toList()
+            ];
+          } else {
+            split = splitGrid(lines, rows, cols);
+          }
           final out = <Identification>[];
-          for (final cell in splitGrid(lines, rows, cols)) {
+          for (final cell in split) {
             if (cell.join().replaceAll(RegExp(r'\s'), '').length < 4) continue; // empty spot
             out.add(db!.identify(cell));
           }
@@ -127,7 +262,7 @@ class ScanService {
 
   /// Single-card read for the deck scanner.
   void read(Scan s) {
-    recognize(s.photoPath).then((r) {
+    recognize(s.photoPath, frame: s.frame).then((r) {
       s.result = r.first;
       try {
         s.onDone?.call(s);
@@ -165,6 +300,15 @@ class CameraBoxState extends State<CameraBox> with WidgetsBindingObserver {
   bool _capturing = false;
   int _queued = 0;
   bool _torch = false;
+  Size _box = Size.zero;
+
+  ScanFrame? _frame() {
+    final cam = _cam;
+    final ps = cam?.value.previewSize;
+    if (cam == null || ps == null || _box.isEmpty) return null;
+    final upright = ps.width > ps.height ? Size(ps.height, ps.width) : ps;
+    return ScanFrame(_box, upright, guideRects(_box, widget.layout));
+  }
 
   @override
   void initState() {
@@ -251,7 +395,7 @@ class CameraBoxState extends State<CameraBox> with WidgetsBindingObserver {
         final file = await cam.takePicture();
         HapticFeedback.lightImpact();
         Sfx.tick();
-        widget.onShot(ScanService.instance.newScan(file.path));
+        widget.onShot(ScanService.instance.newScan(file.path)..frame = _frame());
       } while (_queued > 0 && _cam == cam && mounted);
     } catch (_) {
       _queued = 0;
@@ -295,6 +439,13 @@ class CameraBoxState extends State<CameraBox> with WidgetsBindingObserver {
               child: SizedBox(width: size.height, height: size.width, child: CameraPreview(cam)),
             );
     }
+    return LayoutBuilder(builder: (ctx, constraints) {
+      _box = Size(constraints.maxWidth, constraints.maxHeight);
+      return _buildBox(preview);
+    });
+  }
+
+  Widget _buildBox(Widget preview) {
     return ClipRRect(
       borderRadius: BorderRadius.circular(26),
       child: Container(
@@ -430,36 +581,20 @@ class GridGuide extends StatelessWidget {
   const GridGuide({super.key, required this.layout});
   @override
   Widget build(BuildContext context) {
-    const gap = 6.0;
     return LayoutBuilder(builder: (ctx, box) {
-      final aspect = (layout.cols * 63 + (layout.cols - 1) * gap) / (layout.rows * 88 + (layout.rows - 1) * gap);
-      var w = box.maxWidth * 0.9, h = w / aspect;
-      if (h > box.maxHeight * 0.84) {
-        h = box.maxHeight * 0.84;
-        w = h * aspect;
-      }
-      final cw = (w - gap * (layout.cols - 1)) / layout.cols;
-      final ch = (h - gap * (layout.rows - 1)) / layout.rows;
-      return Center(
-        child: SizedBox(
-          width: w,
-          height: h,
-          child: Column(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-            for (var r = 0; r < layout.rows; r++)
-              Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-                for (var c = 0; c < layout.cols; c++)
-                  Container(
-                    width: cw,
-                    height: ch,
-                    decoration: BoxDecoration(
-                      border: Border.all(color: Colors.white70, width: layout.cells > 1 ? 1.5 : 2),
-                      borderRadius: BorderRadius.circular(layout.cells > 4 ? 6 : 12),
-                    ),
-                  ),
-              ]),
-          ]),
-        ),
-      );
+      final rects = guideRects(Size(box.maxWidth, box.maxHeight), layout);
+      return Stack(children: [
+        for (final r in rects)
+          Positioned.fromRect(
+            rect: r,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                border: Border.all(color: Colors.white70, width: layout.cells > 1 ? 1.5 : 2),
+                borderRadius: BorderRadius.circular(layout.cells > 4 ? 6 : 12),
+              ),
+            ),
+          ),
+      ]);
     });
   }
 }
