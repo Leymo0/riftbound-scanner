@@ -33,7 +33,12 @@ jobs:
           mkdir /tmp/rdb && cd /tmp/rdb
           git init -q && git remote add origin https://github.com/itsbrandontryingthings/Riftbound-Database.git
           git fetch -q --depth 1 origin 1b31cd95373faa7f27ccf20dca2eec8eb0638cd1 && git checkout -q FETCH_HEAD
-          cd "$GITHUB_WORKSPACE" && python3 tool/build_cards.py /tmp/rdb/cards.js
+          # cost / might data (MIT), downloaded as a plain archive; nothing from it is run
+          cd /tmp && npm pack --silent riftbound-tools@1.3.0 && mkdir rt && tar -xzf riftbound-tools-1.3.0.tgz -C rt
+          cd "$GITHUB_WORKSPACE" && python3 tool/build_cards.py /tmp/rdb/cards.js /tmp/rt/package/dist/data/cards.json
+
+      - name: Make sounds
+        run: python3 tool/make_sounds.py
 
       - name: Generate Android project
         run: flutter create --platforms=android --org com.leymo --project-name riftbound_scanner .
