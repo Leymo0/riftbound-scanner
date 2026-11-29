@@ -62,13 +62,13 @@ jobs:
           RB_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
         run: |
           flutter pub get
-          flutter build apk --release
-          cp build/app/outputs/flutter-apk/app-release.apk riftbound-scanner.apk
+          flutter build apk --release --build-number=${{ github.run_number }} --dart-define=BUILD=${{ github.run_number }}
+          cp build/app/outputs/flutter-apk/app-release.apk riftbound-scanner-build-${{ github.run_number }}.apk
 
       - uses: actions/upload-artifact@v4
         with:
           name: riftbound-scanner-apk
-          path: riftbound-scanner.apk
+          path: riftbound-scanner-build-${{ github.run_number }}.apk
 
       - name: Publish release
         if: github.event_name == 'workflow_dispatch' && inputs.release
@@ -77,7 +77,7 @@ jobs:
           tag_name: build-${{ github.run_number }}
           name: Riftbound Scanner (build ${{ github.run_number }})
           make_latest: true
-          files: riftbound-scanner.apk
+          files: riftbound-scanner-build-${{ github.run_number }}.apk
           body: |
-            Download **riftbound-scanner.apk** below and open it on your Android phone.
+            Download **riftbound-scanner-build-${{ github.run_number }}.apk** below and open it on your Android phone.
             Allow "install unknown apps" for your browser or file manager if Android asks.
