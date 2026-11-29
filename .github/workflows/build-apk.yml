@@ -1,0 +1,44 @@
+name: Build APK
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Build card list
+        run: |
+          mkdir /tmp/rdb && cd /tmp/rdb
+          git init -q && git remote add origin https://github.com/itsbrandontryingthings/Riftbound-Database.git
+          git fetch -q --depth 1 origin 1b31cd95373faa7f27ccf20dca2eec8eb0638cd1 && git checkout -q FETCH_HEAD
+          cd "$GITHUB_WORKSPACE" && python3 tool/build_cards.py /tmp/rdb/cards.js
+
+      - name: Generate Android project
+        run: flutter create --platforms=android --org com.leymo --project-name riftbound_scanner .
+
+      - name: Patch Android settings
+        run: python3 tool/patch_android.py
+
+      - name: Build APK
+        run: |
+          flutter pub get
+          flutter build apk --release
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: riftbound-scanner-apk
+          path: build/app/outputs/flutter-apk/app-release.apk
