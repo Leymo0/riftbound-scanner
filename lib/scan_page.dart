@@ -270,6 +270,11 @@ class _ScanSessionState extends State<ScanSession> {
               overflow: TextOverflow.ellipsis,
               style: TextStyle(fontSize: widget.mode == SessionMode.add ? 26 : 20, fontWeight: FontWeight.w900)),
         ),
+        if (widget.mode == SessionMode.add && const String.fromEnvironment('BUILD').isNotEmpty)
+          const Padding(
+            padding: EdgeInsets.only(left: 8, top: 6),
+            child: Text('build ${String.fromEnvironment('BUILD')}', style: TextStyle(color: P.sub, fontSize: 12)),
+          ),
         if (widget.mode == SessionMode.pack) ...[
           const SizedBox(width: 8),
           Tag('$good/${widget.packSize}', good >= widget.packSize ? P.green : P.accent),
