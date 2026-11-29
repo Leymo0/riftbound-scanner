@@ -1,6 +1,6 @@
 """Builds assets/cards.json from the Riftbound-Database repo's cards.js.
 Usage: python3 tool/build_cards.py path/to/Riftbound-Database/cards.js
-Row format: [paCode, name, set, number, printedTotal, variant, rarity, type, domains, priceUSD, foil, id]"""
+Row format: [paCode, name, set, number, printedTotal, variant, rarity, type, domains, priceUSD, foil, id, champ]"""
 import json
 import pathlib
 import re
@@ -41,7 +41,8 @@ for c in cards:
             code = f"{st}-{num:03d}"
     price = c.get("price")
     rows.append([code or "", c["name"].replace(" - ", ", "), st, num, total, var or "", c["rarity"], typ,
-                 "/".join(c["domains"]), price if price is not None else -1, 1 if c.get("foil") else 0, c["id"]])
+                 "/".join(c["domains"]), price if price is not None else -1, 1 if c.get("foil") else 0, c["id"],
+                 1 if c.get("champ") else 0])
 
 out = pathlib.Path(__file__).resolve().parent.parent / "assets" / "cards.json"
 out.parent.mkdir(exist_ok=True)
