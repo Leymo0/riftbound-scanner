@@ -1,7 +1,7 @@
 name: riftbound_scanner
-description: Offline Riftbound card scanner - tap to scan, get Piltover Archive codes.
+description: Riftbound card collection and deck tracker with an offline card scanner.
 publish_to: "none"
-version: 1.0.0+1
+version: 3.0.0+3
 
 environment:
   sdk: ">=3.4.0 <4.0.0"
@@ -12,8 +12,10 @@ dependencies:
   camera: ^0.11.0
   google_mlkit_text_recognition: ">=0.13.0 <1.0.0"
   shared_preferences: ^2.2.0
+  audioplayers: ^6.1.0
 
 flutter:
   uses-material-design: true
   assets:
     - assets/cards.json
+    - assets/sfx/
