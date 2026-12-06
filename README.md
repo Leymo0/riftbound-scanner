@@ -11,7 +11,9 @@ A free Android app for keeping track of your **Riftbound** card collection and d
 ### 📷 Scan cards fast
 - Tap anywhere on the camera to scan. You can keep tapping while earlier cards are still being read.
 - **Grid scanning**: lay out up to 16 cards (1×2, 1×3, 2×2, 3×2, 3×3, 4×3, 3×4, 4×4) and scan them all in one photo. Pick the layout from a small picture of each before you start.
-- The camera sits on the top half; your scanned cards fill the bottom half in scan order, each with a confidence score: 🟢 90%+, 🟡 71–89%, 🟠 51–70%, 🔴 50% or lower.
+- The camera fills the whole screen. The last 6 cards you scanned stack up on the right like a kill feed, newest on top, each with a confidence score: 🟢 90%+, 🟡 71–89%, 🟠 51–70%, 🔴 50% or lower.
+- Tap **Session** (top left) or any card in the strip to see everything you scanned this session.
+- The card outlines sit in the part of the screen nothing covers, and only text inside them is read.
 - Use **− / +** on a card for stacked copies. **Wrong** lets you rescan just that card before moving on.
 - Works offline. The app reads the code printed at the bottom of each card (e.g. `RAD • 005/167`) and the card name, and matches them against every Riftbound card.
 - Soft, cozy sound effects (you can turn them off).
@@ -33,6 +35,7 @@ A free Android app for keeping track of your **Riftbound** card collection and d
 
 ### 🃏 Decks
 - **Scan a deck** step by step: Legend → Main deck (40) → Battlefields (3) → Sideboard (up to 10) → Runes (12). Legends, battlefields and runes go to their own slots automatically.
+- **Add cards from a bulk**: open a deck, pick a bulk and tap its cards to add them to the main deck or sideboard (long-press takes one out). Turn on **Show not owned cards** to plan cards you don't have yet. Cards you own in a *different* bulk get a green outline; tap one to see which bulks have it.
 - **Paste a Piltover Archive deck code** to plan a deck and see exactly which cards you're missing.
 - Choose which bulks a deck takes cards from, numbered in priority order. Free copies are used first; after that, copies other decks already use are **shared**.
 - When you scan a card a deck was missing, a small **"Filled to [deck]"** note pops up.

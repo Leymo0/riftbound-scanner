@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'cards.dart';
+import 'deck_builder_page.dart';
 import 'deck_scan_page.dart';
 import 'model.dart';
 import 'pickers.dart';
@@ -288,6 +289,13 @@ class _DeckPageState extends State<DeckPage> {
                 label: Text(app.bulk(d.sources[i])?.name ?? '?'),
               ),
           ]),
+        ),
+        const SizedBox(height: 10),
+        FilledButton.tonalIcon(
+          onPressed: () => Navigator.push(
+              context, MaterialPageRoute(builder: (_) => DeckBuilderPage(app: app, deckId: d.id))),
+          icon: const Icon(Icons.inventory_2),
+          label: const Text('Add cards from a bulk'),
         ),
         if (r.illegalReasons.isNotEmpty || r.illegal.isNotEmpty || r.issues.isNotEmpty) const SizedBox(height: 10),
         for (final s in r.illegalReasons) _issue(Icons.dangerous, P.red, s),

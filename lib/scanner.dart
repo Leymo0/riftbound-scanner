@@ -60,20 +60,23 @@ class ScanFrame {
   const ScanFrame(this.box, this.preview, this.cells);
 }
 
-/// Outline rectangles for a layout inside a camera box of [box] size.
-List<Rect> guideRects(Size box, GridLayout layout) {
+/// Outline rectangles for a layout inside a camera box of [box] size. [insets] keeps the outlines out of
+/// whatever is drawn over the camera (header, side strip, bottom bar), so they're centred in the part you see.
+List<Rect> guideRects(Size box, GridLayout layout, {EdgeInsets insets = EdgeInsets.zero}) {
+  final area = insets.deflateRect(Offset.zero & box);
+  if (area.width <= 0 || area.height <= 0) return guideRects(box, layout);
   const gap = 6.0;
   final grid = layout.cells > 1;
   final aspect = (layout.cols * 63 + (layout.cols - 1) * gap) / (layout.rows * 88 + (layout.rows - 1) * gap);
-  var w = box.width * (grid ? 0.96 : 0.9), h = w / aspect;
-  final maxH = box.height * (grid ? 0.9 : 0.84);
+  var w = area.width * (grid ? 0.96 : 0.9), h = w / aspect;
+  final maxH = area.height * (grid ? 0.9 : 0.84);
   if (h > maxH) {
     h = maxH;
     w = h * aspect;
   }
   final cw = (w - gap * (layout.cols - 1)) / layout.cols;
   final ch = (h - gap * (layout.rows - 1)) / layout.rows;
-  final left = (box.width - w) / 2, top = (box.height - h) / 2;
+  final left = area.left + (area.width - w) / 2, top = area.top + (area.height - h) / 2;
   return [
     for (var r = 0; r < layout.rows; r++)
       for (var c = 0; c < layout.cols; c++) Rect.fromLTWH(left + c * (cw + gap), top + r * (ch + gap), cw, ch)
@@ -280,6 +283,8 @@ class CameraBox extends StatefulWidget {
   final GridLayout layout;
   final String? banner; // e.g. "Rescanning card #4"
   final bool? highRes; // defaults to true for grids
+  final EdgeInsets guideInsets; // parts of the box covered by other widgets
+  final bool fullScreen; // no rounded corners
   bool get _hi => highRes ?? layout.cells > 1;
   const CameraBox(
       {super.key,
@@ -288,7 +293,9 @@ class CameraBox extends StatefulWidget {
       this.pending = 0,
       this.layout = const GridLayout(1, 1),
       this.banner,
-      this.highRes});
+      this.highRes,
+      this.guideInsets = EdgeInsets.zero,
+      this.fullScreen = false});
 
   @override
   State<CameraBox> createState() => CameraBoxState();
@@ -307,7 +314,7 @@ class CameraBoxState extends State<CameraBox> with WidgetsBindingObserver {
     final ps = cam?.value.previewSize;
     if (cam == null || ps == null || _box.isEmpty) return null;
     final upright = ps.width > ps.height ? Size(ps.height, ps.width) : ps;
-    return ScanFrame(_box, upright, guideRects(_box, widget.layout));
+    return ScanFrame(_box, upright, guideRects(_box, widget.layout, insets: widget.guideInsets));
   }
 
   @override
@@ -446,8 +453,9 @@ class CameraBoxState extends State<CameraBox> with WidgetsBindingObserver {
   }
 
   Widget _buildBox(Widget preview) {
+    final ins = widget.guideInsets;
     return ClipRRect(
-      borderRadius: BorderRadius.circular(26),
+      borderRadius: BorderRadius.circular(widget.fullScreen ? 0 : 26),
       child: Container(
         color: Colors.black,
         child: GestureDetector(
@@ -457,12 +465,12 @@ class CameraBoxState extends State<CameraBox> with WidgetsBindingObserver {
             fit: StackFit.expand,
             children: [
               preview,
-              IgnorePointer(child: GridGuide(layout: widget.layout)),
+              IgnorePointer(child: GridGuide(layout: widget.layout, insets: ins)),
               if (widget.banner != null)
                 Positioned(
-                  left: 0,
-                  right: 0,
-                  top: 54,
+                  left: ins.left,
+                  right: ins.right,
+                  top: ins.top + 54,
                   child: Center(
                     child: Container(
                       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
@@ -473,8 +481,8 @@ class CameraBoxState extends State<CameraBox> with WidgetsBindingObserver {
                   ),
                 ),
               Positioned(
-                right: 8,
-                top: 8,
+                right: ins.right + 8,
+                top: ins.top + 8,
                 child: Material(
                   color: Colors.black38,
                   shape: const CircleBorder(),
@@ -486,8 +494,8 @@ class CameraBoxState extends State<CameraBox> with WidgetsBindingObserver {
               ),
               if (widget.pending > 0)
                 Positioned(
-                  left: 10,
-                  top: 12,
+                  left: ins.left + 10,
+                  top: ins.top + 12,
                   child: Container(
                     padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                     decoration: BoxDecoration(color: Colors.black54, borderRadius: BorderRadius.circular(12)),
@@ -496,9 +504,9 @@ class CameraBoxState extends State<CameraBox> with WidgetsBindingObserver {
                   ),
                 ),
               Positioned(
-                left: 0,
-                right: 0,
-                bottom: 10,
+                left: ins.left,
+                right: ins.right,
+                bottom: ins.bottom + 10,
                 child: IgnorePointer(
                   child: Text(
                     widget.hint,
@@ -578,11 +586,12 @@ class ScanTile extends StatelessWidget {
 /// Card outlines drawn over the camera for the chosen layout.
 class GridGuide extends StatelessWidget {
   final GridLayout layout;
-  const GridGuide({super.key, required this.layout});
+  final EdgeInsets insets;
+  const GridGuide({super.key, required this.layout, this.insets = EdgeInsets.zero});
   @override
   Widget build(BuildContext context) {
     return LayoutBuilder(builder: (ctx, box) {
-      final rects = guideRects(Size(box.maxWidth, box.maxHeight), layout);
+      final rects = guideRects(Size(box.maxWidth, box.maxHeight), layout, insets: insets);
       return Stack(children: [
         for (final r in rects)
           Positioned.fromRect(

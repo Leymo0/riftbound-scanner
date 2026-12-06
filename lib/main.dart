@@ -123,11 +123,13 @@ class _ShellState extends State<Shell> {
             },
           ),
           // "Filled to <deck>" notes, top right
+          // On the scan tab they sit under the camera header on the left, clear of the recent-scans strip.
           Positioned(
-            top: MediaQuery.of(context).padding.top + 8,
-            right: 10,
+            top: MediaQuery.of(context).padding.top + (tab == 0 ? 64 : 8),
+            right: tab == 0 ? null : 10,
+            left: tab == 0 ? 12 : null,
             child: IgnorePointer(
-              child: Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
+              child: Column(crossAxisAlignment: tab == 0 ? CrossAxisAlignment.start : CrossAxisAlignment.end, children: [
                 for (final e in _shown.take(3))
                   TweenAnimationBuilder<double>(
                     key: ObjectKey(e),

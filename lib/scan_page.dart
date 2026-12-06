@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'model.dart';
 import 'pack_page.dart';
@@ -103,36 +104,23 @@ class ScanSession extends StatefulWidget {
 class _ScanSessionState extends State<ScanSession> {
   AppState get app => widget.app;
   late final SessionCtl ctl = widget.ctl ?? SessionCtl();
-  final ScrollController _scroll = ScrollController();
-  int _lastLen = 0;
   bool _askedTokenSlot = false;
 
   @override
   void initState() {
     super.initState();
     ctl.addListener(_changed);
-    _lastLen = ctl.items.length;
   }
 
   @override
   void dispose() {
     ctl.removeListener(_changed);
-    _scroll.dispose();
     super.dispose();
   }
 
   void _changed() {
     if (!mounted) return;
     setState(() {});
-    if (ctl.items.length > _lastLen) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (_scroll.hasClients) {
-          _scroll.animateTo(_scroll.position.maxScrollExtent,
-              duration: const Duration(milliseconds: 250), curve: Curves.easeOut);
-        }
-      });
-    }
-    _lastLen = ctl.items.length;
     if (widget.mode == SessionMode.pack && !_askedTokenSlot && ctl.pending == 0 && ctl.goodTotal >= widget.packSize) {
       _askedTokenSlot = true;
       WidgetsBinding.instance.addPostFrameCallback((_) => _tokenSlot());
@@ -250,67 +238,90 @@ class _ScanSessionState extends State<ScanSession> {
     Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => PackRevealPage(app: app, cards: cards)));
   }
 
-  String get _title => switch (widget.mode) {
-        SessionMode.add => 'Scan',
-        SessionMode.rescan => 'Rescan ${widget.bulk?.name ?? ''}',
-        SessionMode.pack => 'Open a pack',
-      };
+  static const double _feedW = 64; // right-hand strip of recent scans
 
-  @override
-  Widget build(BuildContext context) {
+  Widget _tileFor(BuildContext context, int i, {bool closeOnWrong = false}) {
+    final s = ctl.items[i];
+    return _SessionTile(
+      key: ValueKey(s.id),
+      s: s,
+      index: i + 1,
+      rescanning: ctl.rescanTarget == s,
+      onMinus: () {
+        if (s.qty > 0) s.qty--;
+        ctl.ping();
+      },
+      onPlus: () {
+        s.qty++;
+        s.removed = false;
+        ctl.ping();
+      },
+      onWrong: () {
+        if (ctl.rescanTarget == s) {
+          ctl.rescanTarget = null;
+        } else {
+          s.removed = true;
+          ctl.rescanTarget = s;
+          Sfx.error();
+          if (closeOnWrong) Navigator.pop(context); // back to the camera to rescan it
+        }
+        ctl.ping();
+      },
+    );
+  }
+
+  /// Every card scanned this session, with − / + and Wrong.
+  void _openSession() {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      backgroundColor: Colors.white.withValues(alpha: 0.94),
+      builder: (ctx) => ListenableBuilder(
+        listenable: Listenable.merge([ctl, app]),
+        builder: (ctx, _) => SizedBox(
+          height: MediaQuery.of(ctx).size.height * 0.85,
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(18, 0, 18, 6),
+              child: Row(children: [
+                const Text('This session', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w900)),
+                const SizedBox(width: 8),
+                Tag('${ctl.goodTotal} cards', P.accent, solid: false),
+                if (ctl.pending > 0) ...[const SizedBox(width: 6), Tag('Reading ${ctl.pending}', P.orange)],
+              ]),
+            ),
+            Expanded(
+              child: ctl.items.isEmpty
+                  ? const Center(child: Text('Nothing scanned yet.', style: TextStyle(color: P.sub)))
+                  : GridView.builder(
+                      padding: const EdgeInsets.fromLTRB(12, 4, 12, 10),
+                      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                        crossAxisCount: 4,
+                        mainAxisSpacing: 8,
+                        crossAxisSpacing: 8,
+                        childAspectRatio: 0.38,
+                      ),
+                      itemCount: ctl.items.length,
+                      itemBuilder: (_, i) => _tileFor(ctx, i, closeOnWrong: true),
+                    ),
+            ),
+            SafeArea(
+              top: false,
+              child: Padding(padding: const EdgeInsets.fromLTRB(12, 4, 12, 10), child: _bar()),
+            ),
+          ]),
+        ),
+      ),
+    );
+  }
+
+  Widget _bar() {
     final target = app.bulk(app.scanBulk ?? '') ?? app.bulks.first;
     final good = ctl.goodTotal;
-    final rescanIdx = ctl.rescanTarget == null ? -1 : ctl.items.indexOf(ctl.rescanTarget!);
-    final header = Padding(
-      padding: EdgeInsets.fromLTRB(widget.mode == SessionMode.add ? 18 : 4, 6, 8, 4),
-      child: Row(children: [
-        if (widget.mode != SessionMode.add) const BackButton(),
-        Flexible(
-          child: Text(_title,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(fontSize: widget.mode == SessionMode.add ? 26 : 20, fontWeight: FontWeight.w900)),
-        ),
-        if (widget.mode == SessionMode.add && const String.fromEnvironment('BUILD').isNotEmpty)
-          const Padding(
-            padding: EdgeInsets.only(left: 8, top: 6),
-            child: Text('build ${String.fromEnvironment('BUILD')}', style: TextStyle(color: P.sub, fontSize: 12)),
-          ),
-        if (widget.mode == SessionMode.pack) ...[
-          const SizedBox(width: 8),
-          Tag('$good/${widget.packSize}', good >= widget.packSize ? P.green : P.accent),
-        ],
-        const Spacer(),
-        IconButton(
-          tooltip: 'Sounds',
-          onPressed: () {
-            app.sound = !app.sound;
-            Sfx.enabled = app.sound;
-            app.changed();
-            Sfx.pop();
-          },
-          icon: Icon(app.sound ? Icons.volume_up_rounded : Icons.volume_off_rounded, color: P.sub),
-        ),
-        ActionChip(
-          avatar: LayoutDiagram(ctl.layout, height: 18),
-          label: Text(ctl.layout.label, style: const TextStyle(fontWeight: FontWeight.w800)),
-          onPressed: _pickLayout,
-        ),
-        if (widget.mode == SessionMode.add)
-          IconButton(
-            tooltip: 'Open a pack',
-            onPressed: () => Navigator.push(
-                context,
-                MaterialPageRoute(
-                    builder: (_) => Scaffold(body: Bg(child: ScanSession(app: app, mode: SessionMode.pack))))),
-            icon: const Icon(Icons.card_giftcard_rounded, color: P.accent2),
-          ),
-      ]),
-    );
-
-    Widget bar;
     switch (widget.mode) {
       case SessionMode.add:
-        bar = Row(children: [
+        return Row(children: [
           IconButton.filledTonal(
             tooltip: 'Clear',
             onPressed: ctl.items.isEmpty
@@ -323,10 +334,13 @@ class _ScanSessionState extends State<ScanSession> {
             icon: const Icon(Icons.delete_sweep),
           ),
           const SizedBox(width: 8),
-          ActionChip(
-            avatar: const Icon(Icons.inventory_2, size: 18, color: P.accent),
-            label: Text(target.name, overflow: TextOverflow.ellipsis),
-            onPressed: _pickBulk,
+          Flexible(
+            child: ActionChip(
+              avatar: const Icon(Icons.inventory_2, size: 18, color: P.accent),
+              label: Text(target.name, overflow: TextOverflow.ellipsis),
+              backgroundColor: Colors.white,
+              onPressed: _pickBulk,
+            ),
           ),
           const SizedBox(width: 8),
           Expanded(
@@ -337,91 +351,247 @@ class _ScanSessionState extends State<ScanSession> {
           ),
         ]);
       case SessionMode.rescan:
-        bar = FilledButton.icon(
+        return FilledButton.icon(
           onPressed: ctl.items.isEmpty ? null : _compare,
           icon: const Icon(Icons.compare_arrows),
           label: Text('Compare $good with ${widget.bulk?.name ?? ''}', overflow: TextOverflow.ellipsis),
         );
       case SessionMode.pack:
-        bar = FilledButton.icon(
+        return FilledButton.icon(
           onPressed: good == 0 ? null : _reveal,
           icon: const Icon(Icons.auto_awesome),
           label: Text('Reveal $good card${good == 1 ? '' : 's'}'),
         );
     }
+  }
 
-    return SafeArea(
-      bottom: false,
-      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        header,
-        Expanded(
-          flex: ctl.layout.cells > 1 ? 3 : 1, // bigger camera for grids
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            child: CameraBox(
-              onShot: ctl.shot,
-              pending: ctl.pending,
-              layout: ctl.rescanTarget != null ? const GridLayout(1, 1) : ctl.layout,
-              highRes: ctl.layout.cells > 1,
-              banner: rescanIdx >= 0 ? 'Rescanning card #${rescanIdx + 1}' : null,
-              hint: ctl.layout.cells > 1 && ctl.rescanTarget == null
-                  ? 'Move close so the cards fill the outlines · tap'
-                  : 'One card in the frame · tap anywhere',
-            ),
+  @override
+  Widget build(BuildContext context) {
+    final good = ctl.goodTotal;
+    final rescanIdx = ctl.rescanTarget == null ? -1 : ctl.items.indexOf(ctl.rescanTarget!);
+    final pad = MediaQuery.of(context).padding;
+    const headerH = 56.0, barH = 72.0;
+    final topH = pad.top + headerH;
+    final sessionLabel = switch (widget.mode) {
+      SessionMode.add => 'Session',
+      SessionMode.rescan => 'Rescan ${widget.bulk?.name ?? ''}',
+      SessionMode.pack => 'Pack $good/${widget.packSize}',
+    };
+
+    final header = Container(
+      height: topH,
+      padding: EdgeInsets.fromLTRB(widget.mode == SessionMode.add ? 10 : 2, pad.top, 6, 0),
+      decoration: const BoxDecoration(
+        gradient: LinearGradient(
+            begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [Color(0x99000000), Color(0x00000000)]),
+      ),
+      child: Row(children: [
+        if (widget.mode != SessionMode.add) const BackButton(color: Colors.white),
+        Flexible(
+          child: _Pill(
+            onTap: _openSession,
+            child: Row(mainAxisSize: MainAxisSize.min, children: [
+              const Icon(Icons.view_list_rounded, color: Colors.white, size: 20),
+              const SizedBox(width: 6),
+              Flexible(
+                child: Text(sessionLabel,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w900, fontSize: 15)),
+              ),
+              if (widget.mode != SessionMode.pack) ...[
+                const SizedBox(width: 6),
+                Tag('$good', good > 0 ? P.accent : Colors.white24),
+              ],
+            ]),
           ),
         ),
-        Expanded(
-          flex: ctl.layout.cells > 1 ? 2 : 1,
-          child: ctl.items.isEmpty
-              ? Center(
-                  child: Text(
-                      widget.mode == SessionMode.pack
-                          ? 'Scan each card from the pack (${widget.packSize}).\nPlain runes and tokens don\'t count.'
-                          : 'Scanned cards appear here in scan order.\nUse − / + for stacked copies, Wrong to rescan one.',
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(color: P.sub)))
-              : GridView.builder(
-                  controller: _scroll,
-                  padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
-                  gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                    crossAxisCount: 4,
-                    mainAxisSpacing: 8,
-                    crossAxisSpacing: 8,
-                    childAspectRatio: 0.38,
-                  ),
-                  itemCount: ctl.items.length,
-                  itemBuilder: (_, i) => _SessionTile(
-                    key: ValueKey(ctl.items[i].id),
-                    s: ctl.items[i],
-                    index: i + 1,
-                    rescanning: ctl.rescanTarget == ctl.items[i],
-                    onMinus: () {
-                      final s = ctl.items[i];
-                      if (s.qty > 0) s.qty--;
-                      ctl.ping();
-                    },
-                    onPlus: () {
-                      final s = ctl.items[i];
-                      s.qty++;
-                      s.removed = false;
-                      ctl.ping();
-                    },
-                    onWrong: () {
-                      final s = ctl.items[i];
-                      if (ctl.rescanTarget == s) {
-                        ctl.rescanTarget = null;
-                      } else {
-                        s.removed = true;
-                        ctl.rescanTarget = s;
-                        Sfx.error();
-                      }
-                      ctl.ping();
-                    },
-                  ),
-                ),
+        if (widget.mode == SessionMode.add && const String.fromEnvironment('BUILD').isNotEmpty)
+          const Padding(
+            padding: EdgeInsets.only(left: 6),
+            child: Text('b${String.fromEnvironment('BUILD')}', style: TextStyle(color: Colors.white60, fontSize: 11)),
+          ),
+        const Spacer(),
+        IconButton(
+          tooltip: 'Sounds',
+          onPressed: () {
+            app.sound = !app.sound;
+            Sfx.enabled = app.sound;
+            app.changed();
+            Sfx.pop();
+          },
+          icon: Icon(app.sound ? Icons.volume_up_rounded : Icons.volume_off_rounded, color: Colors.white),
         ),
-        Padding(padding: const EdgeInsets.fromLTRB(12, 2, 12, 10), child: bar),
+        _Pill(
+          onTap: _pickLayout,
+          child: Row(mainAxisSize: MainAxisSize.min, children: [
+            LayoutDiagram(ctl.layout, height: 18),
+            const SizedBox(width: 6),
+            Text(ctl.layout.label, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800)),
+          ]),
+        ),
+        if (widget.mode == SessionMode.add)
+          IconButton(
+            tooltip: 'Open a pack',
+            onPressed: () => Navigator.push(
+                context,
+                MaterialPageRoute(
+                    builder: (_) => Scaffold(body: Bg(child: ScanSession(app: app, mode: SessionMode.pack))))),
+            icon: const Icon(Icons.card_giftcard_rounded, color: Colors.white),
+          ),
       ]),
+    );
+
+    // Newest first, like a kill feed.
+    final recent = ctl.items.reversed.take(6).toList();
+    final feed = LayoutBuilder(builder: (ctx, c) {
+      final slot = (c.maxHeight / 6).clamp(0.0, 104.0);
+      return Column(mainAxisSize: MainAxisSize.min, children: [
+        for (var i = 0; i < recent.length; i++)
+          SizedBox(
+            key: ValueKey(recent[i].id),
+            height: slot,
+            child: _FeedTile(
+              s: recent[i],
+              fade: 1 - i * 0.1,
+              rescanning: ctl.rescanTarget == recent[i],
+              onTap: _openSession,
+            ),
+          ),
+      ]);
+    });
+
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: SystemUiOverlayStyle.light,
+      child: Stack(fit: StackFit.expand, children: [
+        CameraBox(
+          onShot: ctl.shot,
+          pending: ctl.pending,
+          fullScreen: true,
+          // The outlines (and the part of the photo that is read) sit in the area not covered by the
+          // header, the recent-scans strip and the bottom bar.
+          guideInsets: EdgeInsets.fromLTRB(12, topH, _feedW + 16, barH + pad.bottom + 8),
+          layout: ctl.rescanTarget != null ? const GridLayout(1, 1) : ctl.layout,
+          highRes: ctl.layout.cells > 1,
+          banner: rescanIdx >= 0 ? 'Rescanning card #${rescanIdx + 1}' : null,
+          hint: ctl.items.isEmpty
+              ? (widget.mode == SessionMode.pack
+                  ? 'Scan each card from the pack (${widget.packSize}) · tap'
+                  : (ctl.layout.cells > 1
+                      ? 'Move close so the cards fill the outlines · tap'
+                      : 'One card in the frame · tap anywhere'))
+              : (ctl.layout.cells > 1 && ctl.rescanTarget == null
+                  ? 'Fill the outlines · tap'
+                  : 'Tap anywhere to scan'),
+        ),
+        Positioned(left: 0, right: 0, top: 0, child: header),
+        Positioned(
+          right: 8,
+          top: topH + 4,
+          bottom: barH + pad.bottom + 8,
+          width: _feedW,
+          child: Align(alignment: Alignment.topCenter, child: feed),
+        ),
+        Positioned(
+          left: 0,
+          right: 0,
+          bottom: 0,
+          child: Container(
+            height: barH + pad.bottom,
+            padding: EdgeInsets.fromLTRB(12, 10, 12, 10 + pad.bottom),
+            decoration: const BoxDecoration(
+              gradient: LinearGradient(
+                  begin: Alignment.bottomCenter,
+                  end: Alignment.topCenter,
+                  colors: [Color(0xAA000000), Color(0x00000000)]),
+            ),
+            alignment: Alignment.center,
+            child: _bar(),
+          ),
+        ),
+      ]),
+    );
+  }
+}
+
+/// Dark see-through rounded button for the camera overlay.
+class _Pill extends StatelessWidget {
+  final Widget child;
+  final VoidCallback onTap;
+  const _Pill({required this.child, required this.onTap});
+  @override
+  Widget build(BuildContext context) => Material(
+        color: Colors.black45,
+        shape: const StadiumBorder(),
+        child: InkWell(
+          customBorder: const StadiumBorder(),
+          onTap: onTap,
+          child: Padding(padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8), child: child),
+        ),
+      );
+}
+
+/// One entry in the recent-scans strip. Slides in from the right.
+class _FeedTile extends StatelessWidget {
+  final Scan s;
+  final double fade;
+  final bool rescanning;
+  final VoidCallback onTap;
+  const _FeedTile({required this.s, required this.fade, required this.rescanning, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    final card = s.result?.card;
+    final conf = s.result?.confidence ?? 0;
+    final dim = s.removed || s.qty == 0;
+    Widget img;
+    if (s.pending) {
+      img = Stack(alignment: Alignment.center, children: [
+        const CardBack(),
+        const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2.5, color: Colors.white)),
+      ]);
+    } else {
+      img = FlipIn(child: CardImage(card, radius: 6, cacheWidth: 140));
+    }
+    return TweenAnimationBuilder<double>(
+      tween: Tween(begin: 0, end: 1),
+      duration: const Duration(milliseconds: 260),
+      curve: Curves.easeOutCubic,
+      builder: (_, t, child) => Opacity(
+        opacity: t * fade.clamp(0.4, 1.0),
+        child: Transform.translate(offset: Offset(40 * (1 - t), 0), child: child),
+      ),
+      child: GestureDetector(
+        onTap: onTap,
+        child: Container(
+          margin: const EdgeInsets.only(bottom: 4),
+          padding: const EdgeInsets.all(3),
+          decoration: BoxDecoration(
+            color: Colors.black.withValues(alpha: 0.35),
+            borderRadius: BorderRadius.circular(10),
+            border: rescanning ? Border.all(color: P.orange, width: 2) : null,
+          ),
+          child: Column(children: [
+            Expanded(
+              child: Opacity(
+                opacity: dim ? 0.4 : 1,
+                child: Stack(clipBehavior: Clip.none, children: [
+                  Center(child: AspectRatio(aspectRatio: 63 / 88, child: img)),
+                  if (!s.pending)
+                    Positioned(left: 0, top: 0, child: Tag('$conf', confColor(conf))),
+                  if (s.qty > 1 && !dim) Positioned(right: 0, bottom: 0, child: Tag('x${s.qty}', P.ink)),
+                ]),
+              ),
+            ),
+            const SizedBox(height: 2),
+            Text(
+              s.pending ? 'Reading…' : (s.removed ? 'Removed' : (card?.name.split(',').first ?? '???')),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(color: Colors.white, fontSize: 9.5, fontWeight: FontWeight.w800),
+            ),
+          ]),
+        ),
+      ),
     );
   }
 }
