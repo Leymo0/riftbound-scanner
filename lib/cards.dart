@@ -62,7 +62,8 @@ class Identification {
   final RCard? card;
   final int confidence; // 0-100
   final String note;
-  const Identification(this.card, this.confidence, this.note);
+  final List<RCard> alts; // up to 2 runner-ups: other printings when sure of the card, else close cards
+  const Identification(this.card, this.confidence, this.note, {this.alts = const []});
 }
 
 String norm(String s) => s.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '');
@@ -336,9 +337,11 @@ class CardDb {
     _NameEntry? bestName;
     var bestSim = 0.0;
     var tie = false; // several cards scored the same (e.g. only "Jinx" was read)
+    final scored = <(_NameEntry, double)>[];
     for (final e in _names) {
       if (!allowed(e)) continue;
       final s = nameScore(e);
+      if (s >= 0.6) scored.add((e, s));
       if (s > bestSim + 0.005) {
         bestSim = s;
         bestName = e;
@@ -349,6 +352,43 @@ class CardDb {
     }
 
     RCard pickIn(_NameEntry e) => _pick(e.cards.where(okType).toList(), set);
+    scored.sort((a, b) => b.$2.compareTo(a.$2));
+
+    /// Other printings of [c]: when [c] is the regular one, alt art first, then overnumbered, signature, promos.
+    List<RCard> printingsOf(RCard c) {
+      final seen = <String>{c.key};
+      final out = <RCard>[];
+      for (final x in byIdentity[c.identity] ?? const <RCard>[]) {
+        final k = byKey[x.key] ?? x;
+        if (k.code.isEmpty || !okType(k) || !seen.add(k.key)) continue;
+        out.add(k);
+      }
+      int rank(RCard x) {
+        if (x.variant.isEmpty && !x.isPromo) return c.variant.isEmpty ? 5 : -1; // the regular one, if c is a variant
+        if (x.variant == 'Alternate Art') return 0;
+        if (x.variant == 'Overnumbered') return 1;
+        if (x.variant == 'Signature') return 2;
+        return x.isPromo ? 4 : 3;
+      }
+      out.sort((a, b) => rank(a) - rank(b));
+      return out;
+    }
+
+    /// The next-best different cards by name.
+    List<RCard> closeCards(RCard? not) => [
+          for (final (e, _) in scored)
+            if (not == null || e.full != norm(not.name)) pickIn(e)
+        ];
+
+    /// Up to 2 runner-ups for [c]. [sure] = the card itself is certain, so offer its other printings.
+    List<RCard> altsFor(RCard c, bool sure, [List<RCard> first = const []]) {
+      final pool = sure ? [...first, ...printingsOf(c)] : [...first, ...closeCards(c), ...printingsOf(c)];
+      final seen = <String>{c.key};
+      return [
+        for (final x in pool)
+          if (seen.add(x.key)) x
+      ].take(2).toList();
+    }
 
     int clampPct(num v) => v.round().clamp(0, 100).toInt();
     double over(double s, double from) => ((s - from) / (1 - from)).clamp(0.0, 1.0).toDouble();
@@ -361,17 +401,20 @@ class CardDb {
       final sameChamp = bestName != null && entry.isNotEmpty && bestName.first == entry.first.first;
       if (ns < 0.6 && bestName != null && bestSim >= 0.9 && !tie && !sameChamp && bestName.full != norm(codeCard.name)) {
         final c = pickIn(bestName);
-        return Identification(c, clampPct(55 + 10 * over(bestSim, 0.9)), 'Name read, number didn\'t match');
+        return Identification(c, clampPct(55 + 10 * over(bestSim, 0.9)), 'Name read, number didn\'t match',
+            alts: altsFor(c, false, [codeCard]));
       }
       final conf = 60 + (setRead ? 10 : 0) + 30 * over(ns, 0.5);
-      return Identification(codeCard, clampPct(conf), ns >= 0.8 ? 'Code and name match' : 'Matched by code');
+      return Identification(codeCard, clampPct(conf), ns >= 0.8 ? 'Code and name match' : 'Matched by code',
+          alts: altsFor(codeCard, ns >= 0.8 || setRead));
     }
     if (bestName != null && bestSim >= 0.75) {
       final c = pickIn(bestName);
       final printings = bestName.cards.map((x) => x.code).where((x) => x.isNotEmpty).toSet().length;
       var conf = 40 + 40 * over(bestSim, 0.5) - (printings > 1 ? 10 : 0);
       if (tie) conf = math.min(conf, 45); // only the champion name was read: could be any of its cards
-      return Identification(c, clampPct(conf), tie ? 'Only the champion name was read' : 'Matched by name only');
+      return Identification(c, clampPct(conf), tie ? 'Only the champion name was read' : 'Matched by name only',
+          alts: altsFor(c, !tie && bestSim >= 0.95));
     }
     return const Identification(null, 0, 'Not recognised');
   }

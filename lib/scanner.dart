@@ -26,7 +26,19 @@ class Scan {
   Scan(this.id, this.photoPath);
   bool get pending => result == null;
   bool get isGridShot => gridRows * gridCols > 1;
-  RCard? get card => (removed || qty <= 0) ? null : result?.card;
+  int choice = 0; // which of [options] the user picked (0 = the scanner's best guess)
+
+  /// The best guess plus up to 2 runner-ups.
+  List<RCard> get options => [if (result?.card != null) result!.card!, ...?result?.alts];
+
+  /// The card this scan counts as (what was picked), even if removed.
+  RCard? get picked {
+    final o = options;
+    if (o.isEmpty) return null;
+    return o[choice.clamp(0, o.length - 1)];
+  }
+
+  RCard? get card => (removed || qty <= 0) ? null : picked;
 }
 
 /// Grid layouts offered before scanning (rows x columns).
@@ -535,7 +547,7 @@ class ScanTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final res = s.result;
-    final card = res?.card;
+    final card = s.picked;
     final conf = res?.confidence ?? 0;
     final photo = ClipRRect(
       borderRadius: BorderRadius.circular(12),

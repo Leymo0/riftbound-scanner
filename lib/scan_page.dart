@@ -49,6 +49,7 @@ class SessionCtl extends ChangeNotifier {
       rescanTarget = null;
       target.photoPath = s.photoPath;
       target.result = null;
+      target.choice = 0;
       target.removed = false;
       notifyListeners();
       ScanService.instance.recognize(s.photoPath, frame: s.frame, types: types).then((r) {
@@ -246,6 +247,68 @@ class _ScanSessionState extends State<ScanSession> {
 
   static const double _feedW = 64; // right-hand strip of recent scans
   static const double _quickH = 50; // quick −1 / +1 / Retake row above the bottom bar
+  static const double _pickH = 92; // the last scan's top 3 guesses, above the quick row
+
+  /// The last scan's best guess and runner-ups; tap one to count the scan as that card.
+  Widget _pickRow() {
+    final s = ctl.last;
+    if (s == null || s.pending || s.removed || ctl.rescanTarget == s) return const SizedBox.shrink();
+    final opts = s.options;
+    if (opts.length < 2) return const SizedBox.shrink();
+    String label(int i) {
+      final c = opts[i];
+      final v = switch (c.variant) {
+        '' => c.isPromo ? 'Promo' : (i == 0 ? 'Best guess' : 'Regular'),
+        'Alternate Art' => 'Alt art',
+        'Overnumbered' => 'Overnumbered',
+        'Signature' => 'Signature',
+        _ => c.variant,
+      };
+      final sameCard = c.identity == opts[0].identity;
+      return sameCard ? v : c.name.split(',').first;
+    }
+
+    return Row(mainAxisAlignment: MainAxisAlignment.start, children: [
+      for (var i = 0; i < opts.length && i < 3; i++)
+        Padding(
+          padding: const EdgeInsets.only(right: 8),
+          child: GestureDetector(
+            onTap: () {
+              s.choice = i;
+              HapticFeedback.selectionClick();
+              Sfx.tick();
+              ctl.ping();
+            },
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 160),
+              width: 76,
+              padding: const EdgeInsets.all(3),
+              decoration: BoxDecoration(
+                color: s.choice == i ? P.accent : Colors.black54,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: s.choice == i ? Colors.white : Colors.transparent, width: 2),
+              ),
+              child: Row(children: [
+                SizedBox(width: 38, child: CardImage(opts[i], radius: 4, cacheWidth: 120)),
+                const SizedBox(width: 4),
+                Expanded(
+                  child: Column(mainAxisAlignment: MainAxisAlignment.center, crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Text(label(i),
+                        maxLines: 3,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(color: Colors.white, fontSize: 9.5, height: 1.1, fontWeight: FontWeight.w800)),
+                    Text(opts[i].key,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(color: Colors.white70, fontSize: 8.5)),
+                  ]),
+                ),
+              ]),
+            ),
+          ),
+        ),
+    ]);
+  }
 
   void _lastMinus() {
     final s = ctl.last;
@@ -569,7 +632,7 @@ class _ScanSessionState extends State<ScanSession> {
           fullScreen: true,
           // The outlines (and the part of the photo that is read) sit in the area not covered by the
           // header, the recent-scans strip and the bottom bar.
-          guideInsets: EdgeInsets.fromLTRB(12, topH, _feedW + 16, barH + _quickH + pad.bottom + 8),
+          guideInsets: EdgeInsets.fromLTRB(12, topH, _feedW + 16, barH + _quickH + _pickH + pad.bottom + 8),
           layout: ctl.rescanTarget != null ? const GridLayout(1, 1) : ctl.layout,
           highRes: ctl.layout.cells > 1,
           banner: rescanIdx >= 0
@@ -589,9 +652,16 @@ class _ScanSessionState extends State<ScanSession> {
         Positioned(
           right: 8,
           top: topH + 4,
-          bottom: barH + _quickH + pad.bottom + 8,
+          bottom: barH + _quickH + _pickH + pad.bottom + 8,
           width: _feedW,
           child: Align(alignment: Alignment.topCenter, child: feed),
+        ),
+        Positioned(
+          left: 12,
+          right: 12,
+          bottom: barH + pad.bottom + _quickH,
+          height: _pickH - 8,
+          child: _pickRow(),
         ),
         Positioned(
           left: 12,
@@ -649,7 +719,7 @@ class _FeedTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final card = s.result?.card;
+    final card = s.picked;
     final conf = s.result?.confidence ?? 0;
     final dim = s.removed || s.qty == 0;
     Widget img;
@@ -722,7 +792,7 @@ class _SessionTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final res = s.result;
-    final card = res?.card;
+    final card = s.picked;
     final conf = res?.confidence ?? 0;
     final dim = s.removed || s.qty == 0;
     Widget image;

@@ -15,6 +15,7 @@ A free Android app for keeping track of your **Riftbound** card collection and d
 - Tap **Session** (top left) or any card in the strip to see everything you scanned this session.
 - The card outlines sit in the part of the screen nothing covers, and only text inside them is read.
 - The card you scanned last gets quick buttons above the bottom bar: **−1**, **+1** and **Retake** (scan it again if it came up wrong).
+- Above them, the scanner's **top 3 guesses** for that card. Tap one to count the scan as that card instead; −1 / +1 work on whichever is picked. When it's sure which card it is, the 2nd and 3rd are its alt art and overnumbered printings.
 - Use **− / +** on any card in the session for stacked copies. **Wrong** lets you rescan just that card before moving on.
 - **Legends only** (crown button, top right): while it's on, scans only match legends, so a legend can't come up as its champion unit.
 - Works offline. The app reads the code printed at the bottom of each card (e.g. `RAD • 005/167`) and the card name, and matches them against every Riftbound card.
