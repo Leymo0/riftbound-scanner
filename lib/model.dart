@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'cards.dart';
 import 'pacode.dart';
+import 'prices.dart';
 
 String newId() => DateTime.now().microsecondsSinceEpoch.toRadixString(36);
 
@@ -94,6 +95,7 @@ class Deck {
   final Map<String, int> side;
   final List<String> neeko; // extra legends (max 3)
   final List<String> sources; // bulk ids, in priority order
+  bool allowShared; // may use copies other decks already use
 
   Deck(this.id, this.name,
       {this.legend,
@@ -103,7 +105,8 @@ class Deck {
       Map<String, int>? runes,
       Map<String, int>? side,
       List<String>? neeko,
-      List<String>? sources})
+      List<String>? sources,
+      this.allowShared = true})
       : main = main ?? {},
         battlefields = battlefields ?? [],
         runes = runes ?? {},
@@ -142,6 +145,7 @@ class Deck {
         'side': side,
         'neeko': neeko,
         'sources': sources,
+        'shared': allowShared,
       };
 
   factory Deck.fromJson(Map<String, dynamic> j) => Deck(j['id'] as String, j['name'] as String,
@@ -152,7 +156,8 @@ class Deck {
       runes: _counts(j['runes']),
       side: _counts(j['side']),
       neeko: _strings(j['neeko']),
-      sources: _strings(j['sources']));
+      sources: _strings(j['sources']),
+      allowShared: j['shared'] as bool? ?? true);
 }
 
 /* ---------------- analysis results ---------------- */
@@ -498,7 +503,7 @@ class AppState extends ChangeNotifier {
     for (var line in t.split(RegExp(r'[\r\n]+'))) {
       line = line.trim();
       if (line.isEmpty || line.startsWith('#') || line.startsWith('//')) continue;
-      if (RegExp(r'^(main|sideboard|side ?board|side|legends?|battlefields?|runes?|champions?|chosen champion|deck|total)( deck| cards)?\s*(:|\(\d+\))?\s*:?$',
+      if (RegExp(r'^(main|maindeck|sideboard|side ?board|side|legends?|battlefields?|runes?|champions?|chosen champion|deck|total)( deck| cards)?\s*(:|\(\d+\))?\s*:?$',
               caseSensitive: false)
           .hasMatch(line)) {
         continue; // section headers
@@ -532,7 +537,80 @@ class AppState extends ChangeNotifier {
     return r;
   }
 
+  /* ----- prices ----- */
+
+  /// Market value of a set of printings (unpriced cards count as 0).
+  double valueOf(Map<String, int> cards) {
+    var t = 0.0;
+    cards.forEach((k, n) {
+      final p = Prices.of(card(k));
+      if (p > 0) t += p * n;
+    });
+    return t;
+  }
+
+  /// Copies with no known price in [cards].
+  int unpricedIn(Map<String, int> cards) {
+    var u = 0;
+    cards.forEach((k, n) {
+      if (Prices.of(card(k)) <= 0) u += n;
+    });
+    return u;
+  }
+
+  /// Cheapest price of any printing of a card identity.
+  double cheapestOf(String identity) => Prices.cheapest(db.byIdentity[identity] ?? const []);
+
+  /// The cards a deck still needs, identity -> copies.
+  Map<String, int> missingOf(Deck d) {
+    final r = reports[d.id];
+    final m = <String, int>{};
+    if (r == null) return m;
+    for (final ident in r.need.keys) {
+      final n = r.missingOf(ident);
+      if (n > 0) m[ident] = n;
+    }
+    return m;
+  }
+
+  /// What buying the missing cards would cost at the cheapest printing.
+  double missingCost(Deck d) {
+    var t = 0.0;
+    missingOf(d).forEach((ident, n) {
+      final p = cheapestOf(ident);
+      if (p > 0) t += p * n;
+    });
+    return t;
+  }
+
   /* ----- codes ----- */
+
+  /// Decklist text with sections (Piltover Archive "Export as text" style), which Rift Atlas and most
+  /// other Riftbound sites read.
+  String deckText(Deck d) {
+    final out = StringBuffer();
+    void section(String title, Map<String, int> m) {
+      if (m.isEmpty) return;
+      final byName = <String, int>{};
+      m.forEach((k, v) => bump(byName, nameOf(k), v));
+      final names = byName.keys.toList()..sort();
+      if (out.isNotEmpty) out.writeln();
+      out.writeln('$title:');
+      for (final n in names) {
+        out.writeln('${byName[n]} $n');
+      }
+    }
+
+    final main = Map<String, int>.of(d.main);
+    if (d.champion != null && (main[d.champion!] ?? 0) > 0) bump(main, d.champion!, -1);
+    section('Legend', {if (d.legend != null) d.legend!: 1, for (final n in d.neeko) n: 1});
+    section('Champion', {if (d.champion != null) d.champion!: 1});
+    section('MainDeck', main);
+    section('Battlefields', {for (final b in d.battlefields) b: 1});
+    section('Runes', d.runes);
+    section('Sideboard', d.side);
+    return out.toString().trimRight();
+  }
 
   String deckCode(Deck d) {
     final main = <String, int>{};
@@ -666,7 +744,7 @@ class AppState extends ChangeNotifier {
       _needs(d).forEach((ident, n) {
         r.need[ident] = n;
         var got = 0;
-        for (var pass = 0; pass < 2 && got < n; pass++) {
+        for (var pass = 0; pass < (d.allowShared ? 2 : 1) && got < n; pass++) {
           for (final s in srcs) {
             final list = copies[s]![ident];
             if (list == null) continue;

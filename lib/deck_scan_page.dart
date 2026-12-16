@@ -59,6 +59,7 @@ class _DeckScanPageState extends State<DeckScanPage> {
       if (!mounted) return;
       setState(() => _place(sc));
     };
+    if (_steps[step].slot == Slot.legend) s.types = const {'Legend'}; // never a champion unit by mistake
     setState(() => scans.insert(0, s));
     ScanService.instance.read(s);
   }

@@ -19,6 +19,7 @@ class RCard {
   final int cost; // -1 = unknown
   final int might; // -1 = unknown / none
   final bool banned;
+  final String tcg; // TCGplayer product id ('' if unknown)
 
   const RCard({
     required this.code,
@@ -35,6 +36,7 @@ class RCard {
     this.cost = -1,
     this.might = -1,
     this.banned = false,
+    this.tcg = '',
   });
 
   /// Rare or better, or a special printing: gets the sparkle on reveal.
@@ -106,8 +108,10 @@ const List<String> setOrder = ['OGN', 'OGS', 'ARC', 'SFD', 'UNL', 'VEN', 'RAD', 
 class _NameEntry {
   final String full; // normalised full name
   final String first; // normalised part before the comma (champions)
+  final String title; // normalised part after the comma ('' if none)
   final List<RCard> cards;
-  _NameEntry(this.full, this.first, this.cards);
+  _NameEntry(this.full, this.first, this.title, this.cards);
+  bool get isLegend => cards.any((c) => c.type == 'Legend');
 }
 
 class CardDb {
@@ -138,6 +142,7 @@ class CardDb {
         cost: row.length > 13 ? (row[13] as num).toInt() : -1,
         might: row.length > 14 ? (row[14] as num).toInt() : -1,
         banned: row.length > 15 && row[15] == 1,
+        tcg: row.length > 16 ? '${row[16]}' : '',
       );
       db.all.add(c);
       if (c.code.isNotEmpty) {
@@ -150,7 +155,9 @@ class CardDb {
       if (c.type == 'Token') continue;
       db.byIdentity.putIfAbsent(c.identity, () => []).add(c);
       final n = norm(c.name);
-      final e = names.putIfAbsent(n, () => _NameEntry(n, norm(c.name.split(',').first), []));
+      final comma = c.name.indexOf(',');
+      final e = names.putIfAbsent(
+          n, () => _NameEntry(n, norm(c.name.split(',').first), comma < 0 ? '' : norm(c.name.substring(comma + 1)), []));
       e.cards.add(c);
     }
     db._names.addAll(names.values);
@@ -214,7 +221,8 @@ class CardDb {
   }
 
   /// Identify a card from the text lines the OCR found on one photo.
-  Identification identify(List<String> lines) {
+  /// [types] limits the answer to those card types (e.g. {'Legend'} on the deck scanner's Legend step).
+  Identification identify(List<String> lines, {Set<String>? types}) {
     // ---- collector line: "UNL • 128/219", "OGN-007a/298", "VEN SP1/006" ----
     String setLetters = '';
     String number = '', suffix = '', total = '';
@@ -262,6 +270,7 @@ class CardDb {
         codeCard = null;
       }
     }
+    if (codeCard != null && types != null && !types.contains(codeCard.type)) codeCard = null;
 
     // ---- name candidates: single lines and pairs of neighbouring lines ----
     final cands = <String>{};
@@ -281,6 +290,20 @@ class CardDb {
       }
     }
 
+    // Legends and champion units share the champion's name ("Jinx" on Jinx, Loose Cannon and on
+    // Jinx, Rebel), so the champion name alone must never decide between them: the part after the
+    // comma (the title) does. The title is often printed apart from the big name tag, so it is
+    // matched on its own too.
+    final saysLegend = lines.any((l) => RegExp(r'\bLEGEND\b', caseSensitive: false).hasMatch(l));
+    final firstSeen = <String, double>{}; // champion name -> best match among single words/lines
+    double firstScore(String first) => firstSeen.putIfAbsent(first, () {
+          var b = 0.0;
+          for (final w in {...wordCands, ...cands}) {
+            if ((w.length - first.length).abs() <= 2) b = math.max(b, sim(w, first));
+          }
+          return b;
+        });
+
     double nameScore(_NameEntry e) {
       var best = 0.0;
       final champ = e.first != e.full;
@@ -288,28 +311,44 @@ class CardDb {
         if ((c.length - e.full.length).abs() <= math.max(3, e.full.length ~/ 3)) {
           best = math.max(best, sim(c, e.full));
         }
+        if (champ && e.title.length >= 4 && (c.length - e.title.length).abs() <= math.max(2, e.title.length ~/ 4)) {
+          // title read on its own line: nearly as good as the full name when the champion name is there too
+          final t = sim(c, e.title);
+          if (t >= 0.8) best = math.max(best, t * (firstScore(e.first) >= 0.8 ? 0.97 : 0.9));
+        }
         if (champ && (c.length - e.first.length).abs() <= 3) {
-          best = math.max(best, 0.88 * sim(c, e.first));
+          best = math.max(best, 0.8 * sim(c, e.first)); // champion name only: weak on purpose
         }
         if (best >= 1) break;
       }
-      if (champ && best < 0.88) {
+      if (champ && best < 0.8) {
         for (final w in wordCands) {
-          if ((w.length - e.first.length).abs() <= 2) best = math.max(best, 0.88 * sim(w, e.first));
+          if ((w.length - e.first.length).abs() <= 2) best = math.max(best, 0.8 * sim(w, e.first));
         }
       }
+      if (saysLegend && e.isLegend && best > 0) best = math.min(1.0, best + 0.03);
       return best;
     }
 
+    bool okType(RCard c) => types?.contains(c.type) ?? true;
+    bool allowed(_NameEntry e) => e.cards.any(okType);
+
     _NameEntry? bestName;
     var bestSim = 0.0;
+    var tie = false; // several cards scored the same (e.g. only "Jinx" was read)
     for (final e in _names) {
+      if (!allowed(e)) continue;
       final s = nameScore(e);
-      if (s > bestSim) {
+      if (s > bestSim + 0.005) {
         bestSim = s;
         bestName = e;
+        tie = false;
+      } else if (bestName != null && (s - bestSim).abs() <= 0.005 && s > 0) {
+        tie = true;
       }
     }
+
+    RCard pickIn(_NameEntry e) => _pick(e.cards.where(okType).toList(), set);
 
     int clampPct(num v) => v.round().clamp(0, 100).toInt();
     double over(double s, double from) => ((s - from) / (1 - from)).clamp(0.0, 1.0).toDouble();
@@ -317,18 +356,22 @@ class CardDb {
     if (codeCard != null) {
       final entry = _names.where((e) => e.full == norm(codeCard!.name)).toList();
       final ns = entry.isEmpty ? 0.0 : nameScore(entry.first);
-      if (ns < 0.6 && bestName != null && bestSim >= 0.9 && bestName.full != norm(codeCard.name)) {
-        final c = _pick(bestName.cards, set);
+      // Only let the name overrule the printed number when it's a different champion/card altogether:
+      // a legend and its own champion units share a name tag, and the number tells them apart.
+      final sameChamp = bestName != null && entry.isNotEmpty && bestName.first == entry.first.first;
+      if (ns < 0.6 && bestName != null && bestSim >= 0.9 && !tie && !sameChamp && bestName.full != norm(codeCard.name)) {
+        final c = pickIn(bestName);
         return Identification(c, clampPct(55 + 10 * over(bestSim, 0.9)), 'Name read, number didn\'t match');
       }
       final conf = 60 + (setRead ? 10 : 0) + 30 * over(ns, 0.5);
       return Identification(codeCard, clampPct(conf), ns >= 0.8 ? 'Code and name match' : 'Matched by code');
     }
     if (bestName != null && bestSim >= 0.75) {
-      final c = _pick(bestName.cards, set);
+      final c = pickIn(bestName);
       final printings = bestName.cards.map((x) => x.code).where((x) => x.isNotEmpty).toSet().length;
-      final conf = 40 + 40 * over(bestSim, 0.5) - (printings > 1 ? 10 : 0);
-      return Identification(c, clampPct(conf), 'Matched by name only');
+      var conf = 40 + 40 * over(bestSim, 0.5) - (printings > 1 ? 10 : 0);
+      if (tie) conf = math.min(conf, 45); // only the champion name was read: could be any of its cards
+      return Identification(c, clampPct(conf), tie ? 'Only the champion name was read' : 'Matched by name only');
     }
     return const Identification(null, 0, 'Not recognised');
   }

@@ -14,6 +14,12 @@ class SessionCtl extends ChangeNotifier {
   final List<Scan> items = [];
   GridLayout layout = const GridLayout(1, 1);
   Scan? rescanTarget;
+  bool legendOnly = false; // next scans can only be legends
+
+  Set<String>? get types => legendOnly ? const {'Legend'} : null;
+
+  /// The card scanned last (newest), if any.
+  Scan? get last => items.isEmpty ? null : items.last;
 
   int get pending => items.where((s) => s.pending).length;
 
@@ -45,7 +51,7 @@ class SessionCtl extends ChangeNotifier {
       target.result = null;
       target.removed = false;
       notifyListeners();
-      ScanService.instance.recognize(s.photoPath, frame: s.frame).then((r) {
+      ScanService.instance.recognize(s.photoPath, frame: s.frame, types: types).then((r) {
         target.result = r.first;
         if (r.first.card == null) {
           Sfx.error();
@@ -61,7 +67,7 @@ class SessionCtl extends ChangeNotifier {
     s.gridCols = l.cols;
     items.add(s);
     notifyListeners();
-    ScanService.instance.recognize(s.photoPath, rows: l.rows, cols: l.cols, frame: s.frame).then((results) {
+    ScanService.instance.recognize(s.photoPath, rows: l.rows, cols: l.cols, frame: s.frame, types: types).then((results) {
       final i = items.indexOf(s);
       if (l.cells == 1) {
         s.result = results.first;
@@ -239,6 +245,91 @@ class _ScanSessionState extends State<ScanSession> {
   }
 
   static const double _feedW = 64; // right-hand strip of recent scans
+  static const double _quickH = 50; // quick −1 / +1 / Retake row above the bottom bar
+
+  void _lastMinus() {
+    final s = ctl.last;
+    if (s == null || s.pending) return;
+    if (s.qty > 0) s.qty--;
+    HapticFeedback.selectionClick();
+    ctl.ping();
+  }
+
+  void _lastPlus() {
+    final s = ctl.last;
+    if (s == null || s.pending) return;
+    s.qty++;
+    s.removed = false;
+    HapticFeedback.selectionClick();
+    Sfx.tick();
+    ctl.ping();
+  }
+
+  void _lastRetake() {
+    final s = ctl.last;
+    if (s == null || s.pending) return;
+    if (ctl.rescanTarget == s) {
+      ctl.rescanTarget = null;
+      s.removed = false;
+    } else {
+      s.removed = true;
+      ctl.rescanTarget = s;
+      Sfx.error();
+    }
+    ctl.ping();
+  }
+
+  /// −1 / count / +1 / Retake for the card scanned last.
+  Widget _quickRow() {
+    final s = ctl.last;
+    if (s == null) return const SizedBox.shrink();
+    final busy = s.pending;
+    final retaking = ctl.rescanTarget == s;
+    final name = busy
+        ? 'Reading…'
+        : (retaking ? 'Tap the camera to retake' : (s.card?.name ?? 'Not recognised'));
+    Widget btn(IconData icon, String label, VoidCallback? onTap, {Color color = Colors.white}) => Material(
+          color: Colors.black54,
+          shape: const StadiumBorder(),
+          child: InkWell(
+            customBorder: const StadiumBorder(),
+            onTap: busy ? null : onTap,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+              child: Row(mainAxisSize: MainAxisSize.min, children: [
+                Icon(icon, size: 18, color: busy ? Colors.white38 : color),
+                if (label.isNotEmpty) ...[
+                  const SizedBox(width: 4),
+                  Text(label,
+                      style: TextStyle(
+                          color: busy ? Colors.white38 : color, fontWeight: FontWeight.w900, fontSize: 13)),
+                ],
+              ]),
+            ),
+          ),
+        );
+    return Row(children: [
+      Expanded(
+        child: Text(name,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+                color: Colors.white, fontWeight: FontWeight.w800, fontSize: 13, shadows: [Shadow(blurRadius: 6)])),
+      ),
+      const SizedBox(width: 6),
+      btn(Icons.remove, '1', _lastMinus),
+      Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 6),
+        child: Text('x${s.qty}',
+            style: const TextStyle(
+                color: Colors.white, fontWeight: FontWeight.w900, fontSize: 15, shadows: [Shadow(blurRadius: 6)])),
+      ),
+      btn(Icons.add, '1', _lastPlus),
+      const SizedBox(width: 6),
+      btn(retaking ? Icons.close : Icons.replay, retaking ? 'Cancel' : 'Retake', _lastRetake,
+          color: retaking ? Colors.white : const Color(0xFFFFB4A8)),
+    ]);
+  }
 
   Widget _tileFor(BuildContext context, int i, {bool closeOnWrong = false}) {
     final s = ctl.items[i];
@@ -412,6 +503,15 @@ class _ScanSessionState extends State<ScanSession> {
           ),
         const Spacer(),
         IconButton(
+          tooltip: ctl.legendOnly ? 'Legends only (on)' : 'Legends only',
+          onPressed: () {
+            ctl.legendOnly = !ctl.legendOnly;
+            ctl.ping();
+            toast(context, ctl.legendOnly ? 'Legends only: scans will only match legends' : 'Legends only off');
+          },
+          icon: Icon(Icons.workspace_premium_rounded, color: ctl.legendOnly ? P.orange : Colors.white),
+        ),
+        IconButton(
           tooltip: 'Sounds',
           onPressed: () {
             app.sound = !app.sound;
@@ -469,10 +569,12 @@ class _ScanSessionState extends State<ScanSession> {
           fullScreen: true,
           // The outlines (and the part of the photo that is read) sit in the area not covered by the
           // header, the recent-scans strip and the bottom bar.
-          guideInsets: EdgeInsets.fromLTRB(12, topH, _feedW + 16, barH + pad.bottom + 8),
+          guideInsets: EdgeInsets.fromLTRB(12, topH, _feedW + 16, barH + _quickH + pad.bottom + 8),
           layout: ctl.rescanTarget != null ? const GridLayout(1, 1) : ctl.layout,
           highRes: ctl.layout.cells > 1,
-          banner: rescanIdx >= 0 ? 'Rescanning card #${rescanIdx + 1}' : null,
+          banner: rescanIdx >= 0
+              ? 'Rescanning card #${rescanIdx + 1}'
+              : (ctl.legendOnly ? 'Legends only' : null),
           hint: ctl.items.isEmpty
               ? (widget.mode == SessionMode.pack
                   ? 'Scan each card from the pack (${widget.packSize}) · tap'
@@ -487,9 +589,16 @@ class _ScanSessionState extends State<ScanSession> {
         Positioned(
           right: 8,
           top: topH + 4,
-          bottom: barH + pad.bottom + 8,
+          bottom: barH + _quickH + pad.bottom + 8,
           width: _feedW,
           child: Align(alignment: Alignment.topCenter, child: feed),
+        ),
+        Positioned(
+          left: 12,
+          right: 12,
+          bottom: barH + pad.bottom + 2,
+          height: _quickH - 4,
+          child: _quickRow(),
         ),
         Positioned(
           left: 0,

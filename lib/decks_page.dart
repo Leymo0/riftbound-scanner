@@ -6,6 +6,7 @@ import 'deck_builder_page.dart';
 import 'deck_scan_page.dart';
 import 'model.dart';
 import 'pickers.dart';
+import 'prices.dart';
 import 'theme.dart';
 
 class DecksPage extends StatelessWidget {
@@ -26,8 +27,8 @@ class DecksPage extends StatelessWidget {
           ),
           ListTile(
             leading: const Icon(Icons.paste, color: P.accent2),
-            title: const Text('Paste a Piltover Archive code', style: TextStyle(fontWeight: FontWeight.w700)),
-            subtitle: const Text('Plan a deck and see what you\'re missing'),
+            title: const Text('Plan a deck from a code', style: TextStyle(fontWeight: FontWeight.w700)),
+            subtitle: const Text('Paste a Piltover Archive code, pick bulks, see what you\'re missing and what it costs'),
             onTap: () => Navigator.pop(ctx, 'code'),
           ),
           ListTile(
@@ -94,9 +95,25 @@ class DecksPage extends StatelessWidget {
     if (nameCtl.text.trim().isEmpty && d.legend != null) {
       d.name = '${app.nameOf(d.legend!).split(',').first} deck';
     }
-    final src = await pickSources(context, app, const [], title: 'Build it from which bulk(s)?');
+    final src = await pickSources(context, app, const [], title: 'Look for its cards in which bulk(s)?');
     if (src == null || !context.mounted) return null;
     d.sources.addAll(src);
+    if (src.isNotEmpty && app.decks.isNotEmpty) {
+      final shared = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Use shared cards?'),
+          content: const Text('If another deck already uses a copy, may this deck count it too? '
+              'Turn this off to see what you\'d need to build both decks at the same time.'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Only free copies')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Allow shared')),
+          ],
+        ),
+      );
+      if (!context.mounted) return null;
+      d.allowShared = shared ?? true;
+    }
     app.addDeck(d);
     if (err != null) toast(context, err);
     return d;
@@ -183,6 +200,11 @@ class _DeckTile extends StatelessWidget {
                 maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: P.sub, fontSize: 13)),
             const SizedBox(height: 8),
             if (r != null) DeckProgress(r),
+            if (r != null && r.missingTotal > 0) ...[
+              const SizedBox(height: 4),
+              Text('Missing ${r.missingTotal} · ~${Prices.money(app.missingCost(deck))} to finish',
+                  style: const TextStyle(color: P.orange, fontSize: 12, fontWeight: FontWeight.w800)),
+            ],
           ]),
         ),
       ]),
@@ -224,6 +246,8 @@ class _DeckPageState extends State<DeckPage> {
                   PopupMenuItem(value: 'sources', child: Text('Choose bulks')),
                   PopupMenuItem(value: 'rescan', child: Text('Rescan deck')),
                   PopupMenuItem(value: 'code', child: Text('Copy deck code')),
+                  PopupMenuItem(value: 'atlas', child: Text('Copy for Rift Atlas')),
+                  PopupMenuItem(value: 'text', child: Text('Copy as text list')),
                   PopupMenuItem(value: 'missing', child: Text('Copy missing list')),
                   PopupMenuItem(value: 'delete', child: Text('Delete deck')),
                 ],
@@ -290,17 +314,154 @@ class _DeckPageState extends State<DeckPage> {
               ),
           ]),
         ),
-        const SizedBox(height: 10),
-        FilledButton.tonalIcon(
-          onPressed: () => Navigator.push(
-              context, MaterialPageRoute(builder: (_) => DeckBuilderPage(app: app, deckId: d.id))),
-          icon: const Icon(Icons.inventory_2),
-          label: const Text('Add cards from a bulk'),
+        SwitchListTile(
+          dense: true,
+          contentPadding: EdgeInsets.zero,
+          title: const Text('Use shared cards', style: TextStyle(fontWeight: FontWeight.w800)),
+          subtitle: Text(
+              d.allowShared
+                  ? 'Copies other decks use count for this deck too'
+                  : 'Only free copies count — shows what you\'d need to own both decks at once',
+              style: const TextStyle(fontSize: 12)),
+          value: d.allowShared,
+          onChanged: (v) {
+            d.allowShared = v;
+            app.changed();
+          },
         ),
+        _money(d, r),
+        const SizedBox(height: 10),
+        Row(children: [
+          Expanded(
+            child: FilledButton.tonalIcon(
+              onPressed: () => Navigator.push(
+                  context, MaterialPageRoute(builder: (_) => DeckBuilderPage(app: app, deckId: d.id))),
+              icon: const Icon(Icons.inventory_2),
+              label: const Text('Add from bulk'),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: FilledButton.icon(
+              style: FilledButton.styleFrom(backgroundColor: r.missingTotal > 0 ? P.orange : P.green),
+              onPressed: () => _missingSheet(d),
+              icon: Icon(r.missingTotal > 0 ? Icons.search : Icons.check_circle),
+              label: Text(r.missingTotal > 0 ? 'Missing ${r.missingTotal}' : 'Nothing missing'),
+            ),
+          ),
+        ]),
         if (r.illegalReasons.isNotEmpty || r.illegal.isNotEmpty || r.issues.isNotEmpty) const SizedBox(height: 10),
         for (final s in r.illegalReasons) _issue(Icons.dangerous, P.red, s),
         if (r.illegal.isNotEmpty) _issue(Icons.dangerous, P.red, '${r.illegal.length} illegal card(s) — marked below'),
         for (final s in r.issues) _issue(Icons.circle, P.orange, s),
+      ]),
+    );
+  }
+
+  /// Deck value and what filling the missing cards would cost.
+  Widget _money(Deck d, DeckReport r) {
+    final all = d.allCards();
+    final unpriced = app.unpricedIn(all);
+    Widget cell(String label, String value, Color c) => Expanded(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(label, style: const TextStyle(color: P.sub, fontSize: 12, fontWeight: FontWeight.w700)),
+            Text(value, style: TextStyle(fontSize: 18, fontWeight: FontWeight.w900, color: c)),
+          ]),
+        );
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      Row(children: [
+        cell('Deck value', '~${Prices.money(app.valueOf(all))}', P.ink),
+        cell('To fill missing', r.missingTotal == 0 ? '\$0' : '~${Prices.money(app.missingCost(d))}',
+            r.missingTotal == 0 ? P.green : P.orange),
+      ]),
+      if (unpriced > 0)
+        Text('$unpriced card${unpriced == 1 ? '' : 's'} without a price not counted',
+            style: const TextStyle(color: P.sub, fontSize: 11)),
+      const SizedBox(height: 8),
+      LivePriceBar(app: app),
+    ]);
+  }
+
+  /// Every card the deck still needs, with prices.
+  void _missingSheet(Deck d) {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (ctx) => ListenableBuilder(
+        listenable: app,
+        builder: (ctx, _) {
+          final miss = app.missingOf(d);
+          final idents = miss.keys.toList()
+            ..sort((a, b) => (app.db.best(a)?.name ?? a).compareTo(app.db.best(b)?.name ?? b));
+          final total = app.missingCost(d);
+          return SizedBox(
+            height: MediaQuery.of(ctx).size.height * 0.8,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                Text('What ${d.name} is missing', style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w900)),
+                Text(
+                    '${sumCounts(miss)} card${sumCounts(miss) == 1 ? '' : 's'} · ~${Prices.money(total)} '
+                    'at the cheapest printing · ${d.sources.isEmpty ? 'no bulk chosen' : 'looking in ${d.sources.map((s) => app.bulk(s)?.name ?? '?').join(', ')}'}'
+                    '${d.allowShared ? '' : ' · free copies only'}',
+                    style: const TextStyle(color: P.sub)),
+                const SizedBox(height: 8),
+                Expanded(
+                  child: idents.isEmpty
+                      ? const Center(child: Text('You have everything 🎉', style: TextStyle(fontSize: 16)))
+                      : ListView(children: [
+                          for (final ident in idents) _missRow(ident, miss[ident]!),
+                        ]),
+                ),
+                if (idents.isNotEmpty)
+                  FilledButton.icon(
+                    onPressed: () async {
+                      final lines = [for (final i in idents) '${miss[i]} ${app.db.best(i)?.name ?? i}'];
+                      await Clipboard.setData(ClipboardData(text: lines.join('\n')));
+                      if (ctx.mounted) toast(ctx, 'Missing list copied — paste it into TCGplayer Mass Entry');
+                    },
+                    icon: const Icon(Icons.copy),
+                    label: const Text('Copy missing list'),
+                  ),
+              ]),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _missRow(String ident, int n) {
+    final c = app.db.best(ident);
+    final each = app.cheapestOf(ident);
+    final owners = <String>[
+      for (final b in app.bulks)
+        if (b.cards.keys.any((k) => app.identityOf(k) == ident)) b.name
+    ];
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Row(children: [
+        SizedBox(width: 40, child: CardImage(c, radius: 5, cacheWidth: 120)),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(c?.name ?? ident, maxLines: 1, overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontWeight: FontWeight.w800)),
+            Text(
+                each > 0 ? '${Prices.money(each)} each' : 'No price',
+                style: const TextStyle(color: P.sub, fontSize: 12)),
+            if (owners.isNotEmpty)
+              Text('You have it in: ${owners.join(', ')}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(color: P.green, fontSize: 12, fontWeight: FontWeight.w700)),
+          ]),
+        ),
+        Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
+          Text('x$n', style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 16)),
+          if (each > 0) Text(Prices.money(each * n), style: const TextStyle(color: P.orange, fontWeight: FontWeight.w800)),
+        ]),
       ]),
     );
   }
@@ -557,6 +718,22 @@ class _DeckPageState extends State<DeckPage> {
         }
         await Clipboard.setData(ClipboardData(text: code));
         if (mounted) toast(context, 'Deck code copied');
+      case 'atlas':
+        final code = app.deckCode(d);
+        if (code.isEmpty) {
+          toast(context, 'Deck is empty');
+          return;
+        }
+        await Clipboard.setData(ClipboardData(text: code));
+        if (mounted) toast(context, 'Copied — in Rift Atlas, paste it where you import a deck');
+      case 'text':
+        final t = app.deckText(d);
+        if (t.isEmpty) {
+          toast(context, 'Deck is empty');
+          return;
+        }
+        await Clipboard.setData(ClipboardData(text: t));
+        if (mounted) toast(context, 'Deck list copied as text');
       case 'missing':
         final lines = <String>[];
         r.need.forEach((ident, _) {

@@ -21,6 +21,7 @@ class Scan {
   int qty = 1;
   int gridRows = 1, gridCols = 1;
   ScanFrame? frame; // what the camera box showed when the photo was taken
+  Set<String>? types; // only these card types (e.g. {'Legend'})
   void Function(Scan)? onDone;
   Scan(this.id, this.photoPath);
   bool get pending => result == null;
@@ -201,7 +202,8 @@ class ScanService {
   Future<void> _tail = Future.value();
 
   /// Reads one photo. For a grid, returns one result per cell that has a card (row by row).
-  Future<List<Identification>> recognize(String path, {int rows = 1, int cols = 1, ScanFrame? frame}) {
+  Future<List<Identification>> recognize(String path,
+      {int rows = 1, int cols = 1, ScanFrame? frame, Set<String>? types}) {
     final done = Completer<List<Identification>>();
     _tail = _tail.then((_) async {
       try {
@@ -224,7 +226,7 @@ class ScanService {
             final inside = lines.where((l) => zone.contains(l.box.center)).toList();
             if (inside.isNotEmpty) use = inside;
           }
-          done.complete([db!.identify(use.map((l) => l.text).toList())]);
+          done.complete([db!.identify(use.map((l) => l.text).toList(), types: types)]);
         } else {
           List<List<String>> split;
           final byCell = cells == null ? null : List.generate(cells.length, (_) => <_Line>[]);
@@ -252,7 +254,7 @@ class ScanService {
           final out = <Identification>[];
           for (final cell in split) {
             if (cell.join().replaceAll(RegExp(r'\s'), '').length < 4) continue; // empty spot
-            out.add(db!.identify(cell));
+            out.add(db!.identify(cell, types: types));
           }
           done.complete(out);
         }
@@ -265,7 +267,7 @@ class ScanService {
 
   /// Single-card read for the deck scanner.
   void read(Scan s) {
-    recognize(s.photoPath, frame: s.frame).then((r) {
+    recognize(s.photoPath, frame: s.frame, types: s.types).then((r) {
       s.result = r.first;
       try {
         s.onDone?.call(s);

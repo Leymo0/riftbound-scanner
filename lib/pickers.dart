@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import 'cards.dart';
 import 'model.dart';
+import 'prices.dart';
 import 'theme.dart';
 
 /// Pick which bulks a deck takes cards from. Tap order = priority (1, 2, 3...).
@@ -164,4 +165,65 @@ void showDecksUsing(BuildContext context, AppState app, String title, Map<String
       ]),
     ),
   );
+}
+
+/// "Live TCGplayer prices" switch with a refresh button. Prices are only downloaded when you turn it
+/// on or tap refresh.
+class LivePriceBar extends StatefulWidget {
+  final AppState app;
+  const LivePriceBar({super.key, required this.app});
+  @override
+  State<LivePriceBar> createState() => _LivePriceBarState();
+}
+
+class _LivePriceBarState extends State<LivePriceBar> {
+  Future<void> _fetch() async {
+    setState(() {});
+    try {
+      final n = await Prices.refresh();
+      if (mounted) toast(context, 'Prices updated ($n cards)');
+    } catch (e) {
+      if (mounted) toast(context, 'Couldn\'t get prices — check your internet');
+    }
+    widget.app.changed();
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _toggle(bool on) async {
+    await Prices.setLive(on);
+    widget.app.changed();
+    if (mounted) setState(() {});
+    if (on) await _fetch();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final busy = Prices.busy;
+    return Panel(
+      padding: const EdgeInsets.fromLTRB(12, 4, 4, 4),
+      child: Row(children: [
+        const Icon(Icons.sell_rounded, size: 18, color: P.accent2),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+            const Text('Live TCGplayer prices', style: TextStyle(fontWeight: FontWeight.w800)),
+            Text(
+                busy
+                    ? 'Downloading…'
+                    : (Prices.live
+                        ? (Prices.hasLiveData ? 'Market price · updated ${Prices.updatedLabel}' : 'No prices yet')
+                        : 'Off · using the app\'s built-in prices'),
+                style: const TextStyle(color: P.sub, fontSize: 12)),
+          ]),
+        ),
+        if (Prices.live)
+          busy
+              ? const Padding(
+                  padding: EdgeInsets.all(12),
+                  child: SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2.5)))
+              : IconButton(tooltip: 'Refresh prices', onPressed: _fetch, icon: const Icon(Icons.refresh)),
+        Switch(value: Prices.live, onChanged: busy ? null : _toggle),
+      ]),
+    );
+  }
 }

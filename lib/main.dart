@@ -7,6 +7,7 @@ import 'cards.dart';
 import 'collection_page.dart';
 import 'decks_page.dart';
 import 'model.dart';
+import 'prices.dart';
 import 'scan_page.dart';
 import 'scanner.dart';
 import 'sfx.dart';
@@ -51,6 +52,7 @@ class _LoaderState extends State<Loader> {
       ScanService.instance.db = db;
       final a = AppState(db);
       await a.load();
+      await Prices.load();
       Sfx.enabled = a.sound;
       if (mounted) setState(() => app = a);
     } catch (e) {

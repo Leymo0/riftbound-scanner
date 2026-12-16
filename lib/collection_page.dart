@@ -6,6 +6,7 @@ import 'cards.dart';
 import 'model.dart';
 import 'pacode.dart';
 import 'pickers.dart';
+import 'prices.dart';
 import 'scan_page.dart';
 import 'theme.dart';
 
@@ -143,7 +144,7 @@ class _CollectionPageState extends State<CollectionPage> {
         case 'copies':
           return a.copies.compareTo(b.copies);
         case 'price':
-          return (ca?.price ?? -1).compareTo(cb?.price ?? -1);
+          return Prices.of(ca).compareTo(Prices.of(cb));
         default:
           return byNumber(a, b);
       }
@@ -213,6 +214,59 @@ class _CollectionPageState extends State<CollectionPage> {
     setState(() => bulkId = b.id);
   }
 
+  double _shownValue() {
+    final m = <String, int>{};
+    for (final b in shown) {
+      b.cards.forEach((k, v) => bump(m, k, v));
+    }
+    return app.valueOf(m);
+  }
+
+  /// What each bulk is worth, with the live-price switch.
+  void _valueSheet() {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (ctx) => ListenableBuilder(
+        listenable: app,
+        builder: (ctx, _) {
+          var all = 0.0;
+          final rows = <Widget>[];
+          for (final b in app.bulks) {
+            final v = app.valueOf(b.cards);
+            all += v;
+            final unpriced = app.unpricedIn(b.cards);
+            rows.add(ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.inventory_2, color: P.accent),
+              title: Text(b.name, style: const TextStyle(fontWeight: FontWeight.w800)),
+              subtitle: Text('${b.total} cards${unpriced > 0 ? ' · $unpriced without a price' : ''}'),
+              trailing: Text('~${Prices.money(v)}', style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 16)),
+            ));
+          }
+          return SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(18, 0, 18, 14),
+              child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                const Text('Collection value', style: TextStyle(fontSize: 19, fontWeight: FontWeight.w900)),
+                Text('~${Prices.money(all)} in total · market price per copy',
+                    style: const TextStyle(color: P.sub)),
+                const SizedBox(height: 10),
+                LivePriceBar(app: app),
+                const SizedBox(height: 6),
+                ConstrainedBox(
+                  constraints: BoxConstraints(maxHeight: MediaQuery.of(ctx).size.height * 0.5),
+                  child: ListView(shrinkWrap: true, children: rows),
+                ),
+              ]),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
   void _export(String what) {
     final m = <String, int>{};
     for (final b in shown) {
@@ -251,6 +305,13 @@ class _CollectionPageState extends State<CollectionPage> {
             const Text('Collection', style: TextStyle(fontSize: 26, fontWeight: FontWeight.w900)),
             const SizedBox(width: 10),
             Tag('$total cards', P.accent, solid: false),
+            const SizedBox(width: 6),
+            Flexible(
+              child: GestureDetector(
+                onTap: _valueSheet,
+                child: Tag('~${Prices.money(_shownValue())}', P.accent2, solid: false),
+              ),
+            ),
             const Spacer(),
             IconButton(
               tooltip: 'Activity',
@@ -268,6 +329,8 @@ class _CollectionPageState extends State<CollectionPage> {
                   } else {
                     _bulkMenu(b);
                   }
+                } else if (v == 'value') {
+                  _valueSheet();
                 } else {
                   _export(v);
                 }
@@ -277,6 +340,7 @@ class _CollectionPageState extends State<CollectionPage> {
                 PopupMenuItem(value: 'rescan', child: Text('Rescan this bulk…')),
                 PopupMenuItem(value: 'codes', child: Text('Copy card list')),
                 PopupMenuItem(value: 'pa', child: Text('Copy Piltover Archive code')),
+                PopupMenuItem(value: 'value', child: Text('Value & live prices…')),
               ],
             ),
           ]),
@@ -647,9 +711,10 @@ class _CollectionPageState extends State<CollectionPage> {
                         for (final d in c?.domains ?? const <String>[]) Tag(d, domainColors[d] ?? P.sub),
                         if (c?.champ ?? false) const Tag('Champion', P.accent2),
                       ]),
-                      if ((c?.price ?? -1) >= 0) ...[
+                      if (Prices.of(c) >= 0) ...[
                         const SizedBox(height: 6),
-                        Text('~\$${c!.price.toStringAsFixed(2)}', style: const TextStyle(color: P.sub)),
+                        Text('~${Prices.money(Prices.of(c))}${Prices.live ? ' (TCGplayer market)' : ''}',
+                            style: const TextStyle(color: P.sub)),
                       ],
                     ]),
                   ),

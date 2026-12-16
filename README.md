@@ -14,7 +14,9 @@ A free Android app for keeping track of your **Riftbound** card collection and d
 - The camera fills the whole screen. The last 6 cards you scanned stack up on the right like a kill feed, newest on top, each with a confidence score: 🟢 90%+, 🟡 71–89%, 🟠 51–70%, 🔴 50% or lower.
 - Tap **Session** (top left) or any card in the strip to see everything you scanned this session.
 - The card outlines sit in the part of the screen nothing covers, and only text inside them is read.
-- Use **− / +** on a card for stacked copies. **Wrong** lets you rescan just that card before moving on.
+- The card you scanned last gets quick buttons above the bottom bar: **−1**, **+1** and **Retake** (scan it again if it came up wrong).
+- Use **− / +** on any card in the session for stacked copies. **Wrong** lets you rescan just that card before moving on.
+- **Legends only** (crown button, top right): while it's on, scans only match legends, so a legend can't come up as its champion unit.
 - Works offline. The app reads the code printed at the bottom of each card (e.g. `RAD • 005/167`) and the card name, and matches them against every Riftbound card.
 - Soft, cozy sound effects (you can turn them off).
 
@@ -36,7 +38,7 @@ A free Android app for keeping track of your **Riftbound** card collection and d
 ### 🃏 Decks
 - **Scan a deck** step by step: Legend → Main deck (40) → Battlefields (3) → Sideboard (up to 10) → Runes (12). Legends, battlefields and runes go to their own slots automatically.
 - **Add cards from a bulk**: open a deck, pick a bulk and tap its cards to add them to the main deck or sideboard (long-press takes one out). Turn on **Show not owned cards** to plan cards you don't have yet. Cards you own in a *different* bulk get a green outline; tap one to see which bulks have it.
-- **Paste a Piltover Archive deck code** to plan a deck and see exactly which cards you're missing.
+- **Plan a deck from a code**: paste a Piltover Archive deck code, pick which bulks it may take cards from, and choose whether it may use cards other decks already use (**Use shared cards**, also a switch on the deck). **Missing** lists every card you still need, which other bulks have it, and what it costs.
 - Choose which bulks a deck takes cards from, numbered in priority order. Free copies are used first; after that, copies other decks already use are **shared**.
 - When you scan a card a deck was missing, a small **"Filled to [deck]"** note pops up.
 - Pick a chosen champion. Neeko unlocks up to 3 extra legend slots.
@@ -44,7 +46,12 @@ A free Android app for keeping track of your **Riftbound** card collection and d
   - 🛑 a stop sign marks an illegal deck: banned card, off-domain card, more than 3 copies, wrong slot, duplicate battlefield, or a sideboard over 10.
   - 🟠 an orange dot marks an unfinished deck: no legend, fewer than 40 main deck cards, missing battlefields, no chosen champion, or cards you don't own yet.
 - A progress bar shows how much of the main deck + legend you own: red → orange → yellow → green, and **blue** when it's complete with at least 3 sideboard cards.
-- Copy any deck back out as a Piltover Archive code.
+- Copy any deck back out as a Piltover Archive code, **for Rift Atlas** (paste it into Rift Atlas's deck import), or as a text list.
+
+### 💲 Prices
+- Every bulk, deck and missing list shows an estimated value.
+- Turn on **Live TCGplayer prices** to download today's TCGplayer market prices (from tcgcsv.com). Nothing is downloaded until you turn it on or tap refresh; with it off, the prices that came with the app are used.
+- Missing cards are priced at their cheapest printing.
 
 ## Installing
 
