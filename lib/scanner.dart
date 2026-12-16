@@ -81,7 +81,7 @@ List<Rect> guideRects(Size box, GridLayout layout, {EdgeInsets insets = EdgeInse
   const gap = 6.0;
   final grid = layout.cells > 1;
   final aspect = (layout.cols * 63 + (layout.cols - 1) * gap) / (layout.rows * 88 + (layout.rows - 1) * gap);
-  var w = area.width * (grid ? 0.96 : 0.9), h = w / aspect;
+  var w = area.width * (grid ? 0.96 : 0.98), h = w / aspect;
   final maxH = area.height * (grid ? 0.9 : 0.84);
   if (h > maxH) {
     h = maxH;
@@ -299,6 +299,7 @@ class CameraBox extends StatefulWidget {
   final bool? highRes; // defaults to true for grids
   final EdgeInsets guideInsets; // parts of the box covered by other widgets
   final bool fullScreen; // no rounded corners
+  final bool showTorch; // false when the page puts the flash button in its own toolbar
   bool get _hi => highRes ?? layout.cells > 1;
   const CameraBox(
       {super.key,
@@ -309,7 +310,8 @@ class CameraBox extends StatefulWidget {
       this.banner,
       this.highRes,
       this.guideInsets = EdgeInsets.zero,
-      this.fullScreen = false});
+      this.fullScreen = false,
+      this.showTorch = true});
 
   @override
   State<CameraBox> createState() => CameraBoxState();
@@ -426,6 +428,8 @@ class CameraBoxState extends State<CameraBox> with WidgetsBindingObserver {
     }
   }
 
+  bool get torch => _torch;
+
   Future<void> toggleTorch() async {
     final cam = _cam;
     if (cam == null) return;
@@ -494,6 +498,7 @@ class CameraBoxState extends State<CameraBox> with WidgetsBindingObserver {
                     ),
                   ),
                 ),
+              if (widget.showTorch)
               Positioned(
                 right: ins.right + 8,
                 top: ins.top + 8,

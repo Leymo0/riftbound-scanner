@@ -245,16 +245,28 @@ class _ScanSessionState extends State<ScanSession> {
     Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => PackRevealPage(app: app, cards: cards)));
   }
 
-  static const double _feedW = 64; // right-hand strip of recent scans
-  static const double _quickH = 50; // quick −1 / +1 / Retake row above the bottom bar
-  static const double _pickH = 92; // the last scan's top 3 guesses, above the quick row
+  static const double _feedW = 56; // right-hand strip of recent scans
+  static const double _quickH = 48; // quick −1 / +1 / Retake row
+  static const double _pickH = 74; // the last scan's top 3 guesses
+  final _camKey = GlobalKey<CameraBoxState>();
+
+  /// Small round icon button for the top toolbar.
+  Widget _tool(IconData icon, String tip, VoidCallback onTap, {Color color = Colors.white}) => IconButton(
+        tooltip: tip,
+        onPressed: onTap,
+        visualDensity: VisualDensity.compact,
+        constraints: const BoxConstraints.tightFor(width: 38, height: 38),
+        padding: EdgeInsets.zero,
+        iconSize: 21,
+        icon: Icon(icon, color: color),
+      );
 
   /// The last scan's best guess and runner-ups; tap one to count the scan as that card.
   Widget _pickRow() {
     final s = ctl.last;
     if (s == null || s.pending || s.removed || ctl.rescanTarget == s) return const SizedBox.shrink();
     final opts = s.options;
-    if (opts.length < 2) return const SizedBox.shrink();
+    if (opts.isEmpty) return const SizedBox.shrink();
     String label(int i) {
       final c = opts[i];
       final v = switch (c.variant) {
@@ -281,7 +293,7 @@ class _ScanSessionState extends State<ScanSession> {
             },
             child: AnimatedContainer(
               duration: const Duration(milliseconds: 160),
-              width: 76,
+              width: 88,
               padding: const EdgeInsets.all(3),
               decoration: BoxDecoration(
                 color: s.choice == i ? P.accent : Colors.black54,
@@ -289,7 +301,7 @@ class _ScanSessionState extends State<ScanSession> {
                 border: Border.all(color: s.choice == i ? Colors.white : Colors.transparent, width: 2),
               ),
               child: Row(children: [
-                SizedBox(width: 38, child: CardImage(opts[i], radius: 4, cacheWidth: 120)),
+                SizedBox(width: 44, child: CardImage(opts[i], radius: 4, cacheWidth: 120)),
                 const SizedBox(width: 4),
                 Expanded(
                   child: Column(mainAxisAlignment: MainAxisAlignment.center, crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -440,6 +452,10 @@ class _ScanSessionState extends State<ScanSession> {
               padding: const EdgeInsets.fromLTRB(18, 0, 18, 6),
               child: Row(children: [
                 const Text('This session', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w900)),
+                if (const String.fromEnvironment('BUILD').isNotEmpty) ...[
+                  const SizedBox(width: 6),
+                  const Text('build ${String.fromEnvironment('BUILD')}', style: TextStyle(color: P.sub, fontSize: 12)),
+                ],
                 const SizedBox(width: 8),
                 Tag('${ctl.goodTotal} cards', P.accent, solid: false),
                 if (ctl.pending > 0) ...[const SizedBox(width: 6), Tag('Reading ${ctl.pending}', P.orange)],
@@ -532,75 +548,70 @@ class _ScanSessionState extends State<ScanSession> {
       SessionMode.pack => 'Pack $good/${widget.packSize}',
     };
 
+    final torchOn = _camKey.currentState?.torch ?? false;
     final header = Container(
       height: topH,
-      padding: EdgeInsets.fromLTRB(widget.mode == SessionMode.add ? 10 : 2, pad.top, 6, 0),
+      padding: EdgeInsets.fromLTRB(widget.mode == SessionMode.add ? 10 : 2, pad.top + 4, 10, 4),
       decoration: const BoxDecoration(
         gradient: LinearGradient(
             begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [Color(0x99000000), Color(0x00000000)]),
       ),
       child: Row(children: [
         if (widget.mode != SessionMode.add) const BackButton(color: Colors.white),
-        Flexible(
-          child: _Pill(
-            onTap: _openSession,
-            child: Row(mainAxisSize: MainAxisSize.min, children: [
-              const Icon(Icons.view_list_rounded, color: Colors.white, size: 20),
-              const SizedBox(width: 6),
-              Flexible(
-                child: Text(sessionLabel,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w900, fontSize: 15)),
-              ),
-              if (widget.mode != SessionMode.pack) ...[
-                const SizedBox(width: 6),
-                Tag('$good', good > 0 ? P.accent : Colors.white24),
-              ],
-            ]),
-          ),
-        ),
-        if (widget.mode == SessionMode.add && const String.fromEnvironment('BUILD').isNotEmpty)
-          const Padding(
-            padding: EdgeInsets.only(left: 6),
-            child: Text('b${String.fromEnvironment('BUILD')}', style: TextStyle(color: Colors.white60, fontSize: 11)),
-          ),
-        const Spacer(),
-        IconButton(
-          tooltip: ctl.legendOnly ? 'Legends only (on)' : 'Legends only',
-          onPressed: () {
-            ctl.legendOnly = !ctl.legendOnly;
-            ctl.ping();
-            toast(context, ctl.legendOnly ? 'Legends only: scans will only match legends' : 'Legends only off');
-          },
-          icon: Icon(Icons.workspace_premium_rounded, color: ctl.legendOnly ? P.orange : Colors.white),
-        ),
-        IconButton(
-          tooltip: 'Sounds',
-          onPressed: () {
-            app.sound = !app.sound;
-            Sfx.enabled = app.sound;
-            app.changed();
-            Sfx.pop();
-          },
-          icon: Icon(app.sound ? Icons.volume_up_rounded : Icons.volume_off_rounded, color: Colors.white),
-        ),
+        // left: this session
         _Pill(
-          onTap: _pickLayout,
+          onTap: _openSession,
           child: Row(mainAxisSize: MainAxisSize.min, children: [
-            LayoutDiagram(ctl.layout, height: 18),
+            const Icon(Icons.view_list_rounded, color: Colors.white, size: 20),
             const SizedBox(width: 6),
-            Text(ctl.layout.label, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800)),
+            Text(sessionLabel,
+                maxLines: 1,
+                style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w900, fontSize: 14)),
+            if (widget.mode != SessionMode.pack) ...[
+              const SizedBox(width: 6),
+              Tag('$good', good > 0 ? P.accent : Colors.white24),
+            ],
           ]),
         ),
-        if (widget.mode == SessionMode.add)
-          IconButton(
-            tooltip: 'Open a pack',
-            onPressed: () => Navigator.push(
-                context,
-                MaterialPageRoute(
-                    builder: (_) => Scaffold(body: Bg(child: ScanSession(app: app, mode: SessionMode.pack))))),
-            icon: const Icon(Icons.card_giftcard_rounded, color: Colors.white),
-          ),
+        const Spacer(),
+        // right: one toolbar with everything else
+        Container(
+          height: 42,
+          padding: const EdgeInsets.symmetric(horizontal: 4),
+          decoration: BoxDecoration(color: Colors.black45, borderRadius: BorderRadius.circular(21)),
+          child: Row(mainAxisSize: MainAxisSize.min, children: [
+            InkWell(
+              borderRadius: BorderRadius.circular(16),
+              onTap: _pickLayout,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                child: LayoutDiagram(ctl.layout, height: 20),
+              ),
+            ),
+            _tool(Icons.workspace_premium_rounded, ctl.legendOnly ? 'Legends only (on)' : 'Legends only', () {
+              ctl.legendOnly = !ctl.legendOnly;
+              ctl.ping();
+              toast(context, ctl.legendOnly ? 'Legends only: scans will only match legends' : 'Legends only off');
+            }, color: ctl.legendOnly ? P.orange : Colors.white),
+            _tool(torchOn ? Icons.flashlight_on : Icons.flashlight_off, 'Flash', () async {
+              await _camKey.currentState?.toggleTorch();
+              if (mounted) setState(() {});
+            }, color: torchOn ? P.orange : Colors.white),
+            _tool(app.sound ? Icons.volume_up_rounded : Icons.volume_off_rounded, 'Sounds', () {
+              app.sound = !app.sound;
+              Sfx.enabled = app.sound;
+              app.changed();
+              Sfx.pop();
+            }),
+            if (widget.mode == SessionMode.add)
+              _tool(Icons.card_giftcard_rounded, 'Open a pack', () {
+                Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                        builder: (_) => Scaffold(body: Bg(child: ScanSession(app: app, mode: SessionMode.pack)))));
+              }),
+          ]),
+        ),
       ]),
     );
 
@@ -623,16 +634,44 @@ class _ScanSessionState extends State<ScanSession> {
       ]);
     });
 
+    // One bottom panel: last scan's guesses, its −1/+1/Retake, then the bulk bar.
+    final panelH = (widget.mode == SessionMode.pack ? 0 : _pickH + _quickH) + barH + pad.bottom;
+    final last = ctl.last;
+    final panel = Container(
+      height: panelH,
+      padding: EdgeInsets.fromLTRB(12, 10, 12, pad.bottom + 10),
+      decoration: const BoxDecoration(
+        color: Color(0xD9101018),
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      child: Column(children: [
+        if (widget.mode != SessionMode.pack) ...[
+          SizedBox(
+            height: _pickH - 10,
+            child: last == null
+                ? const Center(
+                    child: Text('Your last scan shows here — tap a guess to fix it',
+                        textAlign: TextAlign.center, style: TextStyle(color: Colors.white54, fontSize: 13)))
+                : _pickRow(),
+          ),
+          SizedBox(height: _quickH, child: last == null ? const SizedBox.shrink() : _quickRow()),
+        ],
+        Expanded(child: Center(child: _bar())),
+      ]),
+    );
+
+    // The frame is centred on screen: the same margin both sides (the recent-scans strip uses the right one).
+    final side = _feedW + 12;
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: SystemUiOverlayStyle.light,
       child: Stack(fit: StackFit.expand, children: [
         CameraBox(
+          key: _camKey,
           onShot: ctl.shot,
           pending: ctl.pending,
           fullScreen: true,
-          // The outlines (and the part of the photo that is read) sit in the area not covered by the
-          // header, the recent-scans strip and the bottom bar.
-          guideInsets: EdgeInsets.fromLTRB(12, topH, _feedW + 16, barH + _quickH + _pickH + pad.bottom + 8),
+          showTorch: false,
+          guideInsets: EdgeInsets.fromLTRB(side, topH, side, panelH + 26),
           layout: ctl.rescanTarget != null ? const GridLayout(1, 1) : ctl.layout,
           highRes: ctl.layout.cells > 1,
           banner: rescanIdx >= 0
@@ -650,43 +689,13 @@ class _ScanSessionState extends State<ScanSession> {
         ),
         Positioned(left: 0, right: 0, top: 0, child: header),
         Positioned(
-          right: 8,
+          right: 6,
           top: topH + 4,
-          bottom: barH + _quickH + _pickH + pad.bottom + 8,
+          bottom: panelH + 8,
           width: _feedW,
           child: Align(alignment: Alignment.topCenter, child: feed),
         ),
-        Positioned(
-          left: 12,
-          right: 12,
-          bottom: barH + pad.bottom + _quickH,
-          height: _pickH - 8,
-          child: _pickRow(),
-        ),
-        Positioned(
-          left: 12,
-          right: 12,
-          bottom: barH + pad.bottom + 2,
-          height: _quickH - 4,
-          child: _quickRow(),
-        ),
-        Positioned(
-          left: 0,
-          right: 0,
-          bottom: 0,
-          child: Container(
-            height: barH + pad.bottom,
-            padding: EdgeInsets.fromLTRB(12, 10, 12, 10 + pad.bottom),
-            decoration: const BoxDecoration(
-              gradient: LinearGradient(
-                  begin: Alignment.bottomCenter,
-                  end: Alignment.topCenter,
-                  colors: [Color(0xAA000000), Color(0x00000000)]),
-            ),
-            alignment: Alignment.center,
-            child: _bar(),
-          ),
-        ),
+        Positioned(left: 0, right: 0, bottom: 0, child: panel),
       ]),
     );
   }
