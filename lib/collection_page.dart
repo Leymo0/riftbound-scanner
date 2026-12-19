@@ -327,13 +327,10 @@ class _CollectionPageState extends State<CollectionPage> {
     final rows = _exportRows();
     final b = StringBuffer();
     if (fmt == 'csv') {
-      b.writeln('Quantity,Name,Set,Collector Number,Card Code');
+      // Piltover Archive reads the full code (e.g. OGN-001) from the Collector Number column.
+      b.writeln('Quantity,Name,Collector Number');
       for (final r in rows) {
-        final code = _rowCode(r);
-        final dash = code.indexOf('-');
-        final set = dash > 0 ? code.substring(0, dash) : (r.$2?.set ?? '');
-        final num = dash > 0 ? code.substring(dash + 1) : '';
-        b.writeln([r.$1.toString(), r.$2?.name ?? '', set, num, code].map(_csvCell).join(','));
+        b.writeln([r.$1.toString(), r.$2?.name ?? '', _rowCode(r)].map(_csvCell).join(','));
       }
     } else if (fmt == 'code') {
       for (final r in rows) {
@@ -414,7 +411,7 @@ class _CollectionPageState extends State<CollectionPage> {
             ),
           ),
           tile('csv', Icons.table_chart, 'CSV file (best for Piltover Archive)',
-              'Quantity, Name, Set, Collector Number, Card Code'),
+              'Quantity, Name, Collector Number (e.g. OGN-001)'),
           tile('code', Icons.tag, 'Text list by card code', 'Lines like "2 OGN-001"'),
           tile('name', Icons.text_fields, 'Text list by name', 'Lines like "2 Blazing Scorcher" (merges alt arts)'),
           const SizedBox(height: 8),
