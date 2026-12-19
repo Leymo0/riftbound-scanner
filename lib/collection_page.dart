@@ -1,5 +1,8 @@
 import 'package:flutter/material.dart';
+import 'dart:convert';
+
 import 'package:flutter/services.dart';
+import 'package:share_plus/share_plus.dart';
 
 import 'activity_page.dart';
 import 'cards.dart';
@@ -292,6 +295,134 @@ class _CollectionPageState extends State<CollectionPage> {
     toast(context, what == 'codes' ? 'Card list copied' : 'Piltover Archive code copied');
   }
 
+  /// Cards in the shown bulks, as (quantity, card) rows sorted by set and number.
+  List<(int, RCard?, String)> _exportRows() {
+    final m = <String, int>{};
+    for (final b in shown) {
+      b.cards.forEach((k, v) => bump(m, k, v));
+    }
+    final rows = <(int, RCard?, String)>[];
+    m.forEach((k, v) {
+      if (v > 0) rows.add((v, app.card(k), k));
+    });
+    String code((int, RCard?, String) r) {
+      final c = r.$2;
+      if (c == null) return r.$3;
+      return c.code.isNotEmpty ? c.code : '${c.set}-${c.num.toString().padLeft(3, '0')}';
+    }
+    rows.sort((a, b) => code(a).compareTo(code(b)));
+    return rows;
+  }
+
+  String _rowCode((int, RCard?, String) r) {
+    final c = r.$2;
+    if (c == null) return r.$3;
+    return c.code.isNotEmpty ? c.code : '${c.set}-${c.num.toString().padLeft(3, '0')}';
+  }
+
+  static String _csvCell(String v) =>
+      (v.contains(',') || v.contains('"') || v.contains('\n')) ? '"${v.replaceAll('"', '""')}"' : v;
+
+  String _exportText(String fmt) {
+    final rows = _exportRows();
+    final b = StringBuffer();
+    if (fmt == 'csv') {
+      b.writeln('Quantity,Name,Set,Collector Number,Card Code');
+      for (final r in rows) {
+        final code = _rowCode(r);
+        final dash = code.indexOf('-');
+        final set = dash > 0 ? code.substring(0, dash) : (r.$2?.set ?? '');
+        final num = dash > 0 ? code.substring(dash + 1) : '';
+        b.writeln([r.$1.toString(), r.$2?.name ?? '', set, num, code].map(_csvCell).join(','));
+      }
+    } else if (fmt == 'code') {
+      for (final r in rows) {
+        b.writeln('${r.$1} ${_rowCode(r)}');
+      }
+    } else {
+      // By name: merge printings of the same card.
+      final byName = <String, int>{};
+      for (final r in rows) {
+        final n = r.$2?.name ?? r.$3;
+        byName[n] = (byName[n] ?? 0) + r.$1;
+      }
+      final names = byName.keys.toList()..sort();
+      for (final n in names) {
+        b.writeln('${byName[n]} $n');
+      }
+    }
+    return b.toString();
+  }
+
+  Future<void> _shareExport(String fmt) async {
+    final text = _exportText(fmt);
+    if (text.trim().isEmpty || (fmt == 'csv' && text.split('\n').length <= 2)) {
+      toast(context, 'Nothing to export');
+      return;
+    }
+    final scope = bulkId == null ? 'collection' : (app.bulk(bulkId!)?.name ?? 'bulk');
+    final safe = scope.replaceAll(RegExp(r'[^A-Za-z0-9 _.-]'), '').trim();
+    final ext = fmt == 'csv' ? 'csv' : 'txt';
+    final suffix = fmt == 'csv' ? '' : (fmt == 'code' ? ' by code' : ' by name');
+    final name = 'Riftbound ${safe.isEmpty ? 'collection' : safe}$suffix.$ext';
+    final file = XFile.fromData(utf8.encode(text),
+        mimeType: fmt == 'csv' ? 'text/csv' : 'text/plain', name: name);
+    try {
+      await SharePlus.instance.share(ShareParams(files: [file], fileNameOverrides: [name]));
+    } catch (_) {
+      await Clipboard.setData(ClipboardData(text: text));
+      if (mounted) toast(context, "Couldn't share a file, so it was copied instead");
+    }
+  }
+
+  void _exportSheet() {
+    final rows = _exportRows();
+    if (rows.isEmpty) {
+      toast(context, 'Nothing to export');
+      return;
+    }
+    final copies = rows.fold(0, (a, r) => a + r.$1);
+    Widget tile(String fmt, IconData icon, String title, String sub) => ListTile(
+          leading: Icon(icon, color: P.accent),
+          title: Text(title, style: const TextStyle(fontWeight: FontWeight.w700)),
+          subtitle: Text(sub, style: const TextStyle(color: P.sub)),
+          trailing: IconButton(
+            tooltip: 'Copy instead',
+            icon: const Icon(Icons.copy, color: P.sub),
+            onPressed: () {
+              Clipboard.setData(ClipboardData(text: _exportText(fmt)));
+              Navigator.pop(context);
+              toast(context, 'Copied');
+            },
+          ),
+          onTap: () {
+            Navigator.pop(context);
+            _shareExport(fmt);
+          },
+        );
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (_) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+            child: Text(
+              'Export ${bulkId == null ? 'all bulks' : 'this bulk'}: ${rows.length} lines, $copies cards. '
+              'Tap to save or send a file, or use the copy button.',
+              style: const TextStyle(color: P.sub),
+            ),
+          ),
+          tile('csv', Icons.table_chart, 'CSV file (best for Piltover Archive)',
+              'Quantity, Name, Set, Collector Number, Card Code'),
+          tile('code', Icons.tag, 'Text list by card code', 'Lines like "2 OGN-001"'),
+          tile('name', Icons.text_fields, 'Text list by name', 'Lines like "2 Blazing Scorcher" (merges alt arts)'),
+          const SizedBox(height: 8),
+        ]),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final items = _items();
@@ -331,6 +462,8 @@ class _CollectionPageState extends State<CollectionPage> {
                   }
                 } else if (v == 'value') {
                   _valueSheet();
+                } else if (v == 'sites') {
+                  _exportSheet();
                 } else {
                   _export(v);
                 }
@@ -340,6 +473,7 @@ class _CollectionPageState extends State<CollectionPage> {
                 PopupMenuItem(value: 'rescan', child: Text('Rescan this bulk…')),
                 PopupMenuItem(value: 'codes', child: Text('Copy card list')),
                 PopupMenuItem(value: 'pa', child: Text('Copy Piltover Archive code')),
+                PopupMenuItem(value: 'sites', child: Text('Export for collection sites…')),
                 PopupMenuItem(value: 'value', child: Text('Value & live prices…')),
               ],
             ),
