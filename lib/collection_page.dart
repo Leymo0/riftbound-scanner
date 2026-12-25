@@ -466,7 +466,7 @@ class _CollectionPageState extends State<CollectionPage> {
                 }
               },
               itemBuilder: (_) => const [
-                PopupMenuItem(value: 'import', child: Text('Import cards (code or list)…')),
+                PopupMenuItem(value: 'import', child: Text('Add or import cards…')),
                 PopupMenuItem(value: 'rescan', child: Text('Rescan this bulk…')),
                 PopupMenuItem(value: 'codes', child: Text('Copy card list')),
                 PopupMenuItem(value: 'pa', child: Text('Copy Piltover Archive code')),
