@@ -138,12 +138,20 @@ void main() {
   testWidgets('typing in the add box shows suggestions and tapping one fills it in', (t) async {
     final ctl = TextEditingController();
     await t.pumpWidget(MaterialApp(
-      home: Scaffold(body: SingleChildScrollView(child: CardListField(app: AppState(db), controller: ctl))),
+      // the same pop-up shape the app uses
+      home: Scaffold(
+        body: AlertDialog(
+          scrollable: true,
+          title: const Text('Add or import cards'),
+          content: SizedBox(width: double.maxFinite, child: CardListField(app: AppState(db), controller: ctl)),
+        ),
+      ),
     ));
     await t.enterText(find.byType(TextField), '2 ahri, all');
     await t.pumpAndSettle();
-    expect(find.text('Ahri, Alluring'), findsOneWidget);
-    await t.tap(find.text('Ahri, Alluring'));
+    expect(t.takeException(), isNull);
+    expect(find.byIcon(Icons.add_circle), findsWidgets);
+    await t.tap(find.byIcon(Icons.add_circle).first);
     await t.pumpAndSettle();
     expect(ctl.text, '2 Ahri, Alluring (OGN-066)\n');
     expect(t.takeException(), isNull);

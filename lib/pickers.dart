@@ -107,7 +107,8 @@ class ArtOrderBar extends StatelessWidget {
           style: TextStyle(color: P.sub, fontSize: 12)),
       const SizedBox(height: 8),
       SizedBox(
-        height: 78,
+        // grows with the phone's text size
+        height: 54 + MediaQuery.textScalerOf(context).scale(38),
         child: LayoutBuilder(
           builder: (context, box) => ReorderableListView(
             scrollDirection: Axis.horizontal,
