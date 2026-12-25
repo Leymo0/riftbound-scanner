@@ -96,6 +96,7 @@ class Deck {
   final List<String> neeko; // extra legends (max 3)
   final List<String> sources; // bulk ids, in priority order
   bool allowShared; // may use copies other decks already use
+  final List<Art> artOrder; // which version of a card to take first; always holds all four
 
   Deck(this.id, this.name,
       {this.legend,
@@ -106,13 +107,24 @@ class Deck {
       Map<String, int>? side,
       List<String>? neeko,
       List<String>? sources,
+      List<Art>? artOrder,
       this.allowShared = true})
       : main = main ?? {},
         battlefields = battlefields ?? [],
         runes = runes ?? {},
         side = side ?? {},
         neeko = neeko ?? [],
-        sources = sources ?? [];
+        sources = sources ?? [],
+        artOrder = _fullOrder(artOrder);
+
+  static List<Art> _fullOrder(List<Art>? l) => {...?l, ...Art.values}.toList();
+
+  void setArtOrder(List<Art> l) {
+    final full = _fullOrder(l);
+    artOrder
+      ..clear()
+      ..addAll(full);
+  }
 
   int get mainCount => sumCounts(main);
   int get sideCount => sumCounts(side);
@@ -146,6 +158,7 @@ class Deck {
         'neeko': neeko,
         'sources': sources,
         'shared': allowShared,
+        'art': [for (final a in artOrder) a.name],
       };
 
   factory Deck.fromJson(Map<String, dynamic> j) => Deck(j['id'] as String, j['name'] as String,
@@ -157,6 +170,11 @@ class Deck {
       side: _counts(j['side']),
       neeko: _strings(j['neeko']),
       sources: _strings(j['sources']),
+      artOrder: [
+        for (final n in _strings(j['art']))
+          for (final a in Art.values)
+            if (a.name == n) a
+      ],
       allowShared: j['shared'] as bool? ?? true);
 }
 
@@ -164,8 +182,9 @@ class Deck {
 
 class _Copy {
   final String key;
+  final Art art;
   final Set<String> decks = {};
-  _Copy(this.key);
+  _Copy(this.key, this.art);
 }
 
 /// How the copies of one printing inside one bulk are used.
@@ -179,6 +198,8 @@ class Use {
 class DeckReport {
   final Map<String, int> need = {}; // identity -> copies needed
   final Map<String, int> alloc = {}; // identity -> copies found in source bulks
+  final Map<String, Map<String, int>> picks = {}; // "slot|key" -> printing key -> copies taken from your bulks
+  final Map<Art, int> artCount = {}; // version -> copies the deck takes
   final Map<String, Set<String>> sharedWith = {}; // identity -> other deck ids sharing its copies
   final Map<String, String> illegal = {}; // "slot|key" -> reason
   final List<String> illegalReasons = []; // deck-level legality problems
@@ -444,7 +465,7 @@ class AppState extends ChangeNotifier {
 
   /* ----- import ----- */
 
-  static final RegExp _codeInText = RegExp(r'\b([A-Z]{3})-((?:R|SP)?\d{1,3})([a-z*]?)\b');
+  static final RegExp _codeInText = RegExp(r'\b([A-Z]{3})-((?:R|SP)?\d{1,3})([a-z*]?)(?![A-Za-z0-9])');
   static final RegExp _setNumber = RegExp(r'\(?\b(OGN|OGS|ARC|SFD|UNL|VEN|RAD)\b\)?.*?\b((?:R|SP)?\d{1,3})\s*/\s*\d{3}');
 
   RCard? _byCode(String set, String num, String suffix) {
@@ -726,41 +747,74 @@ class AppState extends ChangeNotifier {
     final copies = <String, Map<String, List<_Copy>>>{};
     for (final b in bulks) {
       final m = <String, List<_Copy>>{};
-      final keys = b.cards.keys.toList()..sort();
+      // regular cards before promos, then by code
+      final keys = b.cards.keys.toList()
+        ..sort((x, y) {
+          final p = ((card(x)?.isPromo ?? false) ? 1 : 0) - ((card(y)?.isPromo ?? false) ? 1 : 0);
+          return p != 0 ? p : x.compareTo(y);
+        });
       for (final k in keys) {
         final l = m.putIfAbsent(identityOf(k), () => []);
         for (var i = 0; i < b.cards[k]!; i++) {
-          l.add(_Copy(k));
+          l.add(_Copy(k, artOf(card(k))));
         }
       }
       copies[b.id] = m;
     }
 
-    // allocate: free copies first (in bulk order), then share copies other decks already use
+    // allocate: free copies first, then share copies other decks already use. Within each, the deck's
+    // version order decides (e.g. base before alt art), then the bulk order.
     for (final d in decks) {
       final r = DeckReport();
       reports[d.id] = r;
       final srcs = d.sources.where((s) => copies.containsKey(s)).toList();
+      final taken = <String, List<_Copy>>{};
       _needs(d).forEach((ident, n) {
         r.need[ident] = n;
-        var got = 0;
-        for (var pass = 0; pass < (d.allowShared ? 2 : 1) && got < n; pass++) {
-          for (final s in srcs) {
-            final list = copies[s]![ident];
-            if (list == null) continue;
-            for (final c in list) {
-              if (got >= n) break;
-              final ok = pass == 0 ? c.decks.isEmpty : !c.decks.contains(d.id);
-              if (ok) {
-                c.decks.add(d.id);
-                got++;
+        final got = taken[ident] = <_Copy>[];
+        for (var pass = 0; pass < (d.allowShared ? 2 : 1); pass++) {
+          for (final art in d.artOrder) {
+            for (final s in srcs) {
+              for (final c in copies[s]![ident] ?? const <_Copy>[]) {
+                if (got.length >= n) break;
+                if (c.art != art) continue;
+                final ok = pass == 0 ? c.decks.isEmpty : !c.decks.contains(d.id);
+                if (ok) {
+                  c.decks.add(d.id);
+                  got.add(c);
+                }
               }
             }
-            if (got >= n) break;
           }
         }
-        r.alloc[ident] = got;
+        r.alloc[ident] = got.length;
+        for (final c in got) {
+          r.artCount[c.art] = (r.artCount[c.art] ?? 0) + 1;
+        }
+        // the version that comes first in the order goes to the main deck first
+        got.sort((a, b) => d.artOrder.indexOf(a.art) - d.artOrder.indexOf(b.art));
       });
+
+      // which printings each line of the deck ends up with
+      void line(Slot slot, String key, int n) {
+        final left = taken[identityOf(key)];
+        if (left == null) return;
+        final m = r.picks.putIfAbsent('${slot.name}|$key', () => {});
+        for (var i = 0; i < n && left.isNotEmpty; i++) {
+          bump(m, left.removeAt(0).key, 1);
+        }
+      }
+
+      if (d.legend != null) line(Slot.legend, d.legend!, 1);
+      d.main.forEach((k, v) => line(Slot.main, k, v));
+      for (final k in d.battlefields) {
+        line(Slot.battlefield, k, 1);
+      }
+      d.runes.forEach((k, v) => line(Slot.rune, k, v));
+      d.side.forEach((k, v) => line(Slot.side, k, v));
+      for (final k in d.neeko) {
+        line(Slot.neeko, k, 1);
+      }
     }
 
     // per-printing use, and who shares with whom

@@ -49,9 +49,10 @@ class DecksPage extends StatelessWidget {
     } else {
       final name = await askText(context, 'Deck name', hint: 'e.g. Ahri hold');
       if (name == null || name.isEmpty || !context.mounted) return;
-      final src = await pickSources(context, app, const []);
+      final art = List<Art>.of(Art.values);
+      final src = await pickSources(context, app, const [], art: art);
       if (src == null) return;
-      d = Deck(newId(), name, sources: src);
+      d = Deck(newId(), name, sources: src, artOrder: art);
       app.addDeck(d);
     }
     if (d != null && context.mounted) {
@@ -95,7 +96,7 @@ class DecksPage extends StatelessWidget {
     if (nameCtl.text.trim().isEmpty && d.legend != null) {
       d.name = '${app.nameOf(d.legend!).split(',').first} deck';
     }
-    final src = await pickSources(context, app, const [], title: 'Look for its cards in which bulk(s)?');
+    final src = await pickSources(context, app, const [], art: d.artOrder, title: 'Look for its cards in which bulk(s)?');
     if (src == null || !context.mounted) return null;
     d.sources.addAll(src);
     if (src.isNotEmpty && app.decks.isNotEmpty) {
@@ -313,6 +314,15 @@ class _DeckPageState extends State<DeckPage> {
                 label: Text(app.bulk(d.sources[i])?.name ?? '?'),
               ),
           ]),
+        ),
+        const SizedBox(height: 14),
+        ArtOrderBar(
+          order: d.artOrder,
+          used: r.artCount,
+          onChanged: (l) {
+            d.setArtOrder(l);
+            app.changed();
+          },
         ),
         SwitchListTile(
           dense: true,
@@ -569,6 +579,11 @@ class _DeckPageState extends State<DeckPage> {
     final illegal = r.illegal['${slot.name}|$key'];
     final missing = r.missingOf(ident);
     final shared = r.sharedWith[ident];
+    // the versions this line takes from your bulks; the picture shows the first one
+    final picks = r.picks['${slot.name}|$key'] ?? const <String, int>{};
+    final arts = <Art, int>{};
+    picks.forEach((k, v) => arts[artOf(app.card(k))] = (arts[artOf(app.card(k))] ?? 0) + v);
+    final face = picks.isEmpty ? c : app.card(picks.keys.first) ?? c;
     return Container(
       margin: const EdgeInsets.only(bottom: 6, right: 6),
       decoration: BoxDecoration(
@@ -593,7 +608,13 @@ class _DeckPageState extends State<DeckPage> {
             ),
           Padding(
             padding: const EdgeInsets.all(4),
-            child: SizedBox(width: 38, child: CardImage(c, radius: 5, cacheWidth: 120)),
+            child: SizedBox(
+              width: 38,
+              child: AnimatedSwitcher(
+                duration: const Duration(milliseconds: 300),
+                child: CardImage(face, key: ValueKey(face?.key), radius: 5, cacheWidth: 120),
+              ),
+            ),
           ),
           const SizedBox(width: 6),
           Expanded(
@@ -604,6 +625,8 @@ class _DeckPageState extends State<DeckPage> {
               Wrap(spacing: 4, runSpacing: 3, children: [
                 if (illegal != null) Tag(illegal, P.red),
                 if (missing > 0) Tag('Missing $missing', P.orange),
+                if (arts.length > 1 || (arts.isNotEmpty && !arts.containsKey(Art.base)))
+                  for (final a in arts.entries) Tag('${a.value} ${artNames[a.key]}', artColors[a.key]!, solid: false),
                 if (shared != null && shared.isNotEmpty)
                   Tag('Shared', P.shared, onTap: () {
                     final m = <String, int>{for (final id in shared) id: 1};
@@ -687,8 +710,10 @@ class _DeckPageState extends State<DeckPage> {
   }
 
   Future<void> _sources(Deck d) async {
-    final src = await pickSources(context, app, d.sources);
+    final art = List<Art>.of(d.artOrder);
+    final src = await pickSources(context, app, d.sources, art: art);
     if (src == null) return;
+    d.setArtOrder(art);
     d.sources
       ..clear()
       ..addAll(src);

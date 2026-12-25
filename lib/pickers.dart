@@ -6,8 +6,9 @@ import 'prices.dart';
 import 'theme.dart';
 
 /// Pick which bulks a deck takes cards from. Tap order = priority (1, 2, 3...).
+/// [art] is the deck's version order; the sheet lets you drag it and changes the list in place.
 Future<List<String>?> pickSources(BuildContext context, AppState app, List<String> current,
-    {String title = 'Choose which bulk(s) this deck takes cards from'}) {
+    {List<Art>? art, String title = 'Choose which bulk(s) this deck takes cards from'}) {
   final order = current.where((id) => app.bulk(id) != null).toList();
   return showModalBottomSheet<List<String>>(
     context: context,
@@ -24,7 +25,7 @@ Future<List<String>?> pickSources(BuildContext context, AppState app, List<Strin
                 style: TextStyle(color: P.sub, fontSize: 13)),
             const SizedBox(height: 12),
             ConstrainedBox(
-              constraints: BoxConstraints(maxHeight: MediaQuery.of(ctx).size.height * 0.5),
+              constraints: BoxConstraints(maxHeight: MediaQuery.of(ctx).size.height * 0.4),
               child: ListView(shrinkWrap: true, children: [
                 for (final b in app.bulks)
                   Padding(
@@ -63,7 +64,16 @@ Future<List<String>?> pickSources(BuildContext context, AppState app, List<Strin
                   ),
               ]),
             ),
-            const SizedBox(height: 6),
+            if (art != null) ...[
+              const SizedBox(height: 6),
+              ArtOrderBar(
+                order: art,
+                onChanged: (l) => set(() => art
+                  ..clear()
+                  ..addAll(l)),
+              ),
+            ],
+            const SizedBox(height: 12),
             FilledButton(
               onPressed: () => Navigator.pop(ctx, List<String>.of(order)),
               child: Text(order.isEmpty ? 'No bulk (plan only)' : 'Use ${order.length} bulk${order.length == 1 ? '' : 's'}'),
@@ -73,6 +83,212 @@ Future<List<String>?> pickSources(BuildContext context, AppState app, List<Strin
       ),
     ),
   );
+}
+
+const Map<Art, Color> artColors = {
+  Art.base: P.sub,
+  Art.alt: P.accent2,
+  Art.over: P.blue,
+  Art.signed: P.orange,
+};
+
+/// Drag the four versions into the order a deck should use them. 1 is taken first.
+class ArtOrderBar extends StatelessWidget {
+  final List<Art> order;
+  final Map<Art, int>? used; // copies the deck takes of each version
+  final ValueChanged<List<Art>> onChanged;
+  const ArtOrderBar({super.key, required this.order, required this.onChanged, this.used});
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, mainAxisSize: MainAxisSize.min, children: [
+      const Text('Which version to use first', style: TextStyle(fontWeight: FontWeight.w800)),
+      const Text('Drag to reorder. Every version counts as the same card.',
+          style: TextStyle(color: P.sub, fontSize: 12)),
+      const SizedBox(height: 8),
+      SizedBox(
+        // grows with the phone's text size
+        height: 54 + MediaQuery.textScalerOf(context).scale(38),
+        child: LayoutBuilder(
+          builder: (context, box) => ReorderableListView(
+            scrollDirection: Axis.horizontal,
+            physics: const NeverScrollableScrollPhysics(),
+            buildDefaultDragHandles: false,
+            padding: EdgeInsets.zero,
+            proxyDecorator: (child, _, anim) => ScaleTransition(
+              scale: Tween(begin: 1.0, end: 1.08).animate(CurvedAnimation(parent: anim, curve: Curves.easeOutBack)),
+              child: Material(color: Colors.transparent, child: child),
+            ),
+            onReorder: (a, b) {
+              final l = List<Art>.of(order);
+              if (b > a) b--;
+              l.insert(b, l.removeAt(a));
+              onChanged(l);
+            },
+            children: [
+              for (var i = 0; i < order.length; i++)
+                ReorderableDragStartListener(
+                  key: ValueKey(order[i]),
+                  index: i,
+                  child: SizedBox(width: box.maxWidth / order.length, child: _tile(order[i], i)),
+                ),
+            ],
+          ),
+        ),
+      ),
+    ]);
+  }
+
+  Widget _tile(Art a, int i) {
+    final c = artColors[a]!;
+    final n = used?[a] ?? 0;
+    return Container(
+      margin: const EdgeInsets.symmetric(horizontal: 3, vertical: 2),
+      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
+      decoration: BoxDecoration(
+        color: Color.alphaBlend(c.withValues(alpha: 0.12), Colors.white),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: c, width: i == 0 ? 2.5 : 1),
+      ),
+      child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+        AnimatedSwitcher(
+          duration: const Duration(milliseconds: 250),
+          transitionBuilder: (w, x) => ScaleTransition(scale: x, child: w),
+          child: CircleAvatar(
+            key: ValueKey(i),
+            radius: 11,
+            backgroundColor: c,
+            child: Text('${i + 1}', style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w900)),
+          ),
+        ),
+        const SizedBox(height: 4),
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Text(artNames[a]!, style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800)),
+        ),
+        if (used != null)
+          Text(n == 0 ? '–' : 'uses $n',
+              style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: n == 0 ? P.sub : P.ink)),
+      ]),
+    );
+  }
+}
+
+/// Text box for card lists that suggests cards for the line being typed. Tap one to fill the line in.
+class CardListField extends StatefulWidget {
+  final AppState app;
+  final TextEditingController controller;
+  const CardListField({super.key, required this.app, required this.controller});
+  @override
+  State<CardListField> createState() => _CardListFieldState();
+}
+
+class _CardListFieldState extends State<CardListField> {
+  List<RCard> hits = const [];
+  final _focus = FocusNode();
+
+  @override
+  void initState() {
+    super.initState();
+    widget.controller.addListener(_update);
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_update);
+    _focus.dispose();
+    super.dispose();
+  }
+
+  void _update() {
+    final v = widget.controller.value;
+    final line = lineAt(v.text, v.selection.baseOffset);
+    final (_, name) = splitQty(v.text.substring(line.$1, line.$2));
+    // a filled-in line ends with its code; nothing left to suggest
+    final done = RegExp(r'\([A-Z]{3}-[^)]*\)$').hasMatch(name);
+    final next = done || !_focus.hasFocus ? const <RCard>[] : widget.app.db.suggest(name);
+    if (mounted) setState(() => hits = next);
+  }
+
+  void _choose(RCard c) {
+    final (text, cursor) = fillLine(widget.controller.text, widget.controller.selection.baseOffset, c);
+    widget.controller.value = TextEditingValue(text: text, selection: TextSelection.collapsed(offset: cursor));
+    _focus.requestFocus();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, mainAxisSize: MainAxisSize.min, children: [
+      TextField(
+        controller: widget.controller,
+        focusNode: _focus,
+        minLines: 3,
+        maxLines: 6,
+        autocorrect: false,
+        enableSuggestions: false,
+        decoration: const InputDecoration(hintText: 'Type a card name, or paste a list'),
+      ),
+      AnimatedSize(
+        duration: const Duration(milliseconds: 180),
+        curve: Curves.easeOut,
+        alignment: Alignment.topCenter,
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          for (final c in hits)
+            InkWell(
+              onTap: () => _choose(c),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 5),
+                child: Row(children: [
+                  SizedBox(width: 28, child: CardImage(c, radius: 4, cacheWidth: 90)),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Text(c.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontWeight: FontWeight.w800)),
+                      Text('${c.code} · ${c.type}${c.variant.isEmpty ? '' : ' · ${c.variant}'}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(color: P.sub, fontSize: 12)),
+                    ]),
+                  ),
+                  const Icon(Icons.add_circle, color: P.accent),
+                ]),
+              ),
+            ),
+        ]),
+      ),
+    ]);
+  }
+}
+
+/// Start and end of the line the cursor is on.
+(int, int) lineAt(String text, int cursor) {
+  final at = cursor < 0 || cursor > text.length ? text.length : cursor;
+  final start = at == 0 ? 0 : text.lastIndexOf('\n', at - 1) + 1;
+  final end = text.indexOf('\n', at);
+  return (start, end < 0 ? text.length : end);
+}
+
+/// "3 Defy", "3x Defy" or "Defy x3" -> (3, "Defy").
+(int, String) splitQty(String line) {
+  final l = line.trim();
+  final front = RegExp(r'^(\d+)\s*[xX]?\s+(.*)$').firstMatch(l);
+  if (front != null) return (int.parse(front.group(1)!), front.group(2)!);
+  final back = RegExp(r'^(.+?)\s+[xX]\s*(\d+)$').firstMatch(l);
+  if (back != null) return (int.parse(back.group(2)!), back.group(1)!);
+  return (1, l);
+}
+
+/// Replaces the current line with the chosen card and moves to a new line.
+(String, int) fillLine(String text, int cursor, RCard c) {
+  final (start, end) = lineAt(text, cursor);
+  final (qty, _) = splitQty(text.substring(start, end));
+  final line = '$qty ${c.name} (${c.code})';
+  final rest = text.substring(end);
+  final out = '${text.substring(0, start)}$line${rest.isEmpty ? '\n' : rest}';
+  return (out, start + line.length + 1);
 }
 
 /// Search for a card by name. [types] limits the card types offered.
@@ -100,7 +316,13 @@ class _CardSearchState extends State<_CardSearch> {
 
   @override
   Widget build(BuildContext context) {
-    var res = widget.app.db.search(q, types: widget.types, limit: 60);
+    // closest matches first (typos forgiven), then everything else that fits
+    final top = widget.app.db.suggest(q, types: widget.types);
+    final inTop = {for (final c in top) c.key};
+    var res = [
+      ...top,
+      ...widget.app.db.search(q, types: widget.types, limit: 60).where((c) => !inTop.contains(c.key)),
+    ];
     if (!allPrintings) {
       final seen = <String>{};
       res = res.where((c) => seen.add(c.identity)).toList();

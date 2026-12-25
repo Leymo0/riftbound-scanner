@@ -62,6 +62,7 @@ jobs:
           RB_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
         run: |
           flutter pub get
+          flutter test test/deck_logic_test.dart
           flutter build apk --release --build-number=${{ github.run_number }} --dart-define=BUILD=${{ github.run_number }}
           cp build/app/outputs/flutter-apk/app-release.apk riftbound-scanner-build-${{ github.run_number }}.apk
 

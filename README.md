@@ -33,6 +33,7 @@ A free Android app for keeping track of your **Riftbound** card collection and d
 - Newly added cards wear a **NEW** tag until you've seen them.
 - Sort Piltover Archive-style: latest added, name, set number, cost, Might, rarity, copies or price. Filter by cost and Might too.
 - **Rescan a bulk** to check it: before anything changes, you see what's missing and what's extra.
+- **Add cards by typing**: the top 5 matches show up as you type, even with small typos. Tap one to fill it in.
 - Mark cards as **traded, sold or removed**, and look back at everything in the **activity history**.
 - Copy your collection as a card list or as a Piltover Archive code.
 
@@ -41,6 +42,7 @@ A free Android app for keeping track of your **Riftbound** card collection and d
 - **Add cards from a bulk**: open a deck, pick a bulk and tap its cards to add them to the main deck or sideboard (long-press takes one out). Turn on **Show not owned cards** to plan cards you don't have yet. Cards you own in a *different* bulk get a green outline; tap one to see which bulks have it.
 - **Plan a deck from a code**: paste a Piltover Archive deck code, pick which bulks it may take cards from, and choose whether it may use cards other decks already use (**Use shared cards**, also a switch on the deck). **Missing** lists every card you still need, which other bulks have it, and what it costs.
 - Choose which bulks a deck takes cards from, numbered in priority order. Free copies are used first; after that, copies other decks already use are **shared**.
+- **Choose which version to use first**: drag Base card, Alt art, Overnumbered and Ultimate / Signed into the order you like, when you make a deck or any time on its page. They all count as the same card, and the deck takes your version 1 first, then 2, and so on. Each line shows which versions it uses.
 - When you scan a card a deck was missing, a small **"Filled to [deck]"** note pops up.
 - Pick a chosen champion. Neeko unlocks up to 3 extra legend slots.
 - Legality checks:
