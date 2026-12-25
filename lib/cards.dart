@@ -57,6 +57,25 @@ class RCard {
       'https://cdn.piltoverarchive.com/cards/${Uri.encodeComponent(code).replaceAll('%2A', '*')}.webp';
 }
 
+/// The four versions a deck can put in order.
+enum Art { base, alt, over, signed }
+
+const Map<Art, String> artNames = {
+  Art.base: 'Base card',
+  Art.alt: 'Alt art',
+  Art.over: 'Overnumbered',
+  Art.signed: 'Ultimate / Signed',
+};
+
+/// Which version a printing counts as. Promos with the normal picture count as base cards.
+Art artOf(RCard? c) {
+  final v = (c?.variant ?? '').toLowerCase();
+  if (v.contains('signature') || v.contains('ultimate')) return Art.signed;
+  if (v.contains('overnumbered')) return Art.over;
+  if (v.contains('alternate') || v.contains('special') || v.contains('full art')) return Art.alt;
+  return Art.base;
+}
+
 /// What one scan found.
 class Identification {
   final RCard? card;
@@ -199,6 +218,57 @@ class CardDb {
     }
     return out;
   }
+
+  /// Best matches while someone is still typing: one per card, closest first. Forgives small typos.
+  /// A code (e.g. "OGN-066a") finds that exact printing.
+  List<RCard> suggest(String q, {Set<String>? types, int limit = 5}) {
+    final n = norm(q);
+    if (n.length < 2) return const [];
+    bool ok(RCard c) => c.type != 'Token' && c.code.isNotEmpty && (types == null || types.contains(c.type));
+    final raw = q.trim().toLowerCase();
+    if (RegExp(r'^[a-z]{3}[- ]?(r|sp)?\d').hasMatch(raw)) {
+      final want = raw.replaceAll(RegExp(r'[- ]'), '');
+      final hits = byCode.values.where((c) => ok(c) && c.code.toLowerCase().replaceAll('-', '').startsWith(want)).toList()
+        ..sort((a, b) => a.code.compareTo(b.code));
+      if (hits.isNotEmpty) return hits.take(limit).toList();
+    }
+    final scored = <(double, String, RCard)>[];
+    byIdentity.forEach((ident, cards) {
+      final l = cards.where(ok).toList();
+      if (l.isEmpty) return;
+      final c = _pick(l, '');
+      double? s;
+      if (ident == n) {
+        s = 0;
+      } else if (ident.startsWith(n)) {
+        s = 1;
+      } else if (_wordStart(c.name, n)) {
+        s = 2;
+      } else if (ident.contains(n)) {
+        s = 3;
+      } else if (n.length >= 4) {
+        // typo: compare with the same length of each word start
+        var best = 0.0;
+        for (final w in _tails(c.name)) {
+          final len = math.min(w.length, n.length);
+          if (len < 3) continue;
+          best = math.max(best, sim(n, w.substring(0, len)));
+        }
+        if (best >= 0.7) s = 5 - best;
+      }
+      if (s != null) scored.add((s, c.name, c));
+    });
+    scored.sort((a, b) => a.$1 != b.$1 ? a.$1.compareTo(b.$1) : a.$2.compareTo(b.$2));
+    return [for (final x in scored.take(limit)) x.$3];
+  }
+
+  /// The name from each word on: "Ahri, Alluring" -> ahrialluring, alluring.
+  static Iterable<String> _tails(String name) {
+    final w = name.split(RegExp(r'[\s,-]+')).where((x) => norm(x).isNotEmpty).toList();
+    return [for (var i = 0; i < w.length; i++) norm(w.sublist(i).join())];
+  }
+
+  static bool _wordStart(String name, String n) => _tails(name).any((t) => t.startsWith(n));
 
   RCard? _lookup(String set, String number, String suffix) {
     if (set.isEmpty) return null;

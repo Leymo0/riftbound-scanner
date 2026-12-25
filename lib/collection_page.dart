@@ -607,29 +607,34 @@ class _CollectionPageState extends State<CollectionPage> {
     app.setCount(b, key, cur + delta);
   }
 
+  /// True when most lines of [t] are cards.
+  bool _looksLikeCards(String t) {
+    if (t.isEmpty) return false;
+    final r = app.parseImport(t);
+    return r.fromCode || r.cards.length > r.unmatched.length;
+  }
+
   Future<void> _import() async {
     final ctl = TextEditingController();
     final clip = await Clipboard.getData(Clipboard.kTextPlain);
-    if ((clip?.text ?? '').trim().isNotEmpty) ctl.text = clip!.text!.trim();
+    // only fill in the clipboard when it really is a card list or code
+    final pasted = (clip?.text ?? '').trim();
+    if (pasted.length < 20000 && _looksLikeCards(pasted)) ctl.text = pasted;
     if (!mounted) return;
     final go = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Import cards'),
+        scrollable: true,
+        title: const Text('Add or import cards'),
         content: SizedBox(
           width: double.maxFinite,
           child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
             const Text(
-                'Paste a Piltover Archive code, a TCGplayer list, or one card per line '
-                '(e.g. "3 Defy", "RAD-005 x2", "2 Lingering Animus (RAD) 005/167").',
+                'Type a card name and tap a suggestion, one card per line. Put a number first for more copies '
+                '("3 Defy"). You can also paste a Piltover Archive code or a TCGplayer list.',
                 style: TextStyle(color: P.sub, fontSize: 13)),
             const SizedBox(height: 10),
-            TextField(
-              controller: ctl,
-              minLines: 5,
-              maxLines: 10,
-              decoration: const InputDecoration(hintText: 'Paste here'),
-            ),
+            CardListField(app: app, controller: ctl),
           ]),
         ),
         actions: [

@@ -141,7 +141,8 @@ class _DeckScanPageState extends State<DeckScanPage> {
       if (n == null || !mounted) return;
       name = n.isEmpty ? suggested : n;
     }
-    final src = await pickSources(context, app, ex?.sources ?? const []);
+    final art = List<Art>.of(ex?.artOrder ?? Art.values);
+    final src = await pickSources(context, app, ex?.sources ?? const [], art: art);
     if (src == null || !mounted) return;
     if (ex != null) {
       ex
@@ -165,6 +166,7 @@ class _DeckScanPageState extends State<DeckScanPage> {
       ex.sources
         ..clear()
         ..addAll(src);
+      ex.setArtOrder(art);
       app.changed();
       Navigator.pop(context, ex);
     } else {
@@ -175,7 +177,8 @@ class _DeckScanPageState extends State<DeckScanPage> {
           runes: draft.runes,
           side: draft.side,
           neeko: draft.neeko,
-          sources: src);
+          sources: src,
+          artOrder: art);
       final opts = app.championOptions(d);
       if (opts.length == 1) d.champion = opts.first;
       app.addDeck(d);
